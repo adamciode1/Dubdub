@@ -239,9 +239,20 @@ export async function createRoom(name: string, pack: Pack) {
   set({ status: 'idle', error: 'Could not create a room, try again' })
 }
 
+/** Optional TURN relay for strict networks: set VITE_ICE_SERVERS to a JSON RTCIceServer[] in Vercel. */
+const ICE: RTCIceServer[] | undefined = (() => {
+  try {
+    const raw = import.meta.env.VITE_ICE_SERVERS as string | undefined
+    return raw ? [{ urls: 'stun:stun.l.google.com:19302' }, ...JSON.parse(raw)] : undefined
+  } catch {
+    return undefined
+  }
+})()
+
 function openPeer(id?: string): Promise<Peer> {
   return new Promise((res, rej) => {
-    const p = id ? new Peer(id, { debug: 1 }) : new Peer({ debug: 1 })
+    const opts = { debug: 1, ...(ICE ? { config: { iceServers: ICE } } : {}) }
+    const p = id ? new Peer(id, opts) : new Peer(opts)
     const t = setTimeout(() => rej(new Error('Timed out reaching the matchmaking server')), 15000)
     p.once('open', () => {
       clearTimeout(t)
