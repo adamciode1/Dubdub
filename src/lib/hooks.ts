@@ -70,3 +70,11 @@ export function useElementWidth(ref: React.RefObject<HTMLElement | null>) {
   }, [ref])
   return w
 }
+
+/** Coarse transport state (playing / recording / phase): re-renders only when that changes. */
+export function useEngineStatus() {
+  return useSyncExternalStore(
+    (l) => engine.subscribe(l),
+    () => `${engine.playing ? 1 : 0}${engine.recording ? 1 : 0}${engine.phase}`,
+  )
+}

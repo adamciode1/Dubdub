@@ -85,6 +85,7 @@ export default function SettingsPanel() {
         <Toggle label="Guide (original) in headphones" hint="Plays the original line quietly while you record" checked={s.guideInEar} onChange={(v) => set({ guideInEar: v })} />
         <Toggle label="Loop record (cycle takes)" checked={s.loopRecord} onChange={(v) => set({ loopRecord: v })} />
         <Toggle label="Auto-trim silence" checked={s.autoTrim} onChange={(v) => set({ autoTrim: v })} />
+        <Toggle label="Match original loudness" hint="Sets each new take's volume to the original actor's level" checked={s.matchLevel} onChange={(v) => set({ matchLevel: v })} />
         <Toggle label="Auto-align new takes" hint="Snap each new take to the original's timing" checked={s.autoAlign} onChange={(v) => set({ autoAlign: v })} />
         <Toggle label="Advance to next line" checked={s.autoAdvance} onChange={(v) => set({ autoAdvance: v })} />
         <Toggle label="Rhythmo band" checked={s.rhythmo} onChange={(v) => set({ rhythmo: v })} />

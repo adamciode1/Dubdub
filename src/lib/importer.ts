@@ -131,22 +131,40 @@ export async function importPackZip(
       try {
         duration = (await decodeBlob(new Blob([files.get(l.audioPath)! as BlobPart]), l.audioPath)).duration
       } catch {
-        duration = 2
+        duration = 0
       }
     }
-    lines.push({
-      id: `${id}:${i}`,
-      index: i,
-      name: l.name,
-      caption: l.caption,
-      start: l.timestamps[0] ?? (lines.length ? lines[lines.length - 1].start + lines[lines.length - 1].duration + 0.3 : 0),
-      timestamps: l.timestamps,
-      characters: l.characters,
-      audioKey,
-      imageKey: await store(l.imagePath),
-      duration,
-    })
+    const imageKey = await store(l.imagePath)
+    const starts = l.timestamps.length ? l.timestamps : [NaN]
+    // A line can be used several times in a scene: each use becomes its own recordable line.
+    starts.forEach((start, k) =>
+      lines.push({
+        id: k === 0 ? `${id}:${i}` : `${id}:${i}.${k}`,
+        index: 0,
+        name: k === 0 ? l.name : `${l.name} (${k + 1})`,
+        caption: l.caption,
+        start,
+        timestamps: l.timestamps,
+        characters: l.characters,
+        audioKey,
+        imageKey,
+        duration,
+      }),
+    )
   }
+  // lines without a timestamp go after the previous line
+  lines.forEach((l, i) => {
+    if (!isFinite(l.start)) l.start = i ? lines[i - 1].start + Math.max(lines[i - 1].duration, 1) + 0.3 : 0
+  })
+  lines.sort((a, b) => a.start - b.start)
+  lines.forEach((l, i) => {
+    l.index = i
+    // pack defect: no audio for this line -> estimate its length from the gap to the next line
+    if (!l.duration) {
+      const next = lines.slice(i + 1).find((n) => n.start > l.start + 0.2)
+      l.duration = Math.max(1, Math.min(4, next ? next.start - l.start - 0.1 : 2.5))
+    }
+  })
 
   // Video: transcode Theora/other to MP4 for smooth seeking & fast export
   let videoKey: string | null = null
@@ -192,7 +210,8 @@ export async function importPackZip(
     }
   }
   const lastEnd = Math.max(0, ...lines.map((l) => l.start + l.duration))
-  const characters = [...new Set(lines.flatMap((l) => l.characters))]
+  const used = new Set(lines.flatMap((l) => l.characters))
+  const characters = [...new Set([...parsed.characterOrder.filter((c) => used.has(c)), ...used])]
   const pack: Pack = {
     id,
     title: parsed.title,

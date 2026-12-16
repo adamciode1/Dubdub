@@ -26,17 +26,34 @@ export function parseIni(text: string): IniData {
   return out
 }
 
+/** Parse a loose array like [05.865, 'Buzz', "Woody"] that isn't valid JSON. */
+function looseArray(v: string): unknown[] {
+  const inner = v.trim().replace(/^\[|\]$/g, '')
+  const out: unknown[] = []
+  const re = /\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,]+)\s*(?:,|$)/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(inner)) && m[0]) {
+    const t = m[1].trim()
+    if (!t) continue
+    if (/^-?\d*\.?\d+(e-?\d+)?$/i.test(t)) out.push(Number(t))
+    else if (t.startsWith('"')) {
+      try {
+        out.push(JSON.parse(t))
+      } catch {
+        out.push(t.slice(1, -1))
+      }
+    } else out.push(t.replace(/^'|'$/g, ''))
+  }
+  return out
+}
+
 function parseValue(v: string): unknown {
   if (v.startsWith('[') || v.startsWith('{')) {
     try {
       return JSON.parse(v)
     } catch {
-      /* Godot-ish arrays with single quotes etc. */
-      try {
-        return JSON.parse(v.replace(/'/g, '"'))
-      } catch {
-        return v
-      }
+      if (v.startsWith('[')) return looseArray(v)
+      return v
     }
   }
   if (v.startsWith('"') && v.endsWith('"')) {
@@ -72,6 +89,7 @@ export interface ParsedPack {
   subtitle?: string
   authors: string[]
   iconPath: string | null
+  characterOrder: string[]
   videoPath: string | null
   backingPath: string | null
   lines: ParsedLine[]
@@ -89,7 +107,7 @@ export function normalizeEntries(entries: Record<string, Uint8Array>): Map<strin
   else {
     const counts = new Map<string, number>()
     for (const k of keys)
-      if (k.toLowerCase().endsWith('.ini')) {
+      if (/\.(ini|txt)$/i.test(k)) {
         const dir = k.slice(0, k.lastIndexOf('/') + 1)
         counts.set(dir, (counts.get(dir) ?? 0) + 1)
       }
@@ -121,16 +139,19 @@ export function parsePack(files: Map<string, Uint8Array>, fallbackTitle: string)
 
   const lines: ParsedLine[] = []
   const iniKeys = [...files.keys()]
-    .filter((k) => k.toLowerCase().endsWith('.ini') && !k.split('/').pop()!.startsWith('_'))
+    .filter((k) => /\.(ini|txt)$/i.test(k) && !k.split('/').pop()!.startsWith('_') && !/readme|license|credits/i.test(k))
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
   for (const k of iniKeys) {
-    const d = parseIni(dec.decode(files.get(k)!))
+    const text = dec.decode(files.get(k)!)
+    if (k.toLowerCase().endsWith('.txt') && !/^\s*(caption|dub_timestamps|dub_characters)\s*=/m.test(text)) continue
+    const d = parseIni(text)
     const base = k.slice(0, -4)
     const audioPath =
-      find(String(d.audio ?? '')) ?? find(base + '.ogg') ?? find(base + '.wav') ?? find(base + '.mp3') ?? find(base + '.m4a') ?? null
+      find(String(d.audio ?? '')) ?? find(base + '.ogg') ?? find(base + '.wav') ?? find(base + '.mp3') ?? find(base + '.m4a') ?? find(base + '.opus') ?? find(base + '.oga') ?? null
     const imagePath =
       find(String(d.image ?? '')) ?? find(base + '.png') ?? find(base + '.jpg') ?? find(base + '.jpeg') ?? find(base + '.webp') ?? null
-    const ts = Array.isArray(d.dub_timestamps) ? d.dub_timestamps.map(Number) : typeof d.dub_timestamps === 'number' ? [d.dub_timestamps] : []
+    const rawTs = d.dub_timestamps ?? d.timestamp ?? d.start
+    const ts = (Array.isArray(rawTs) ? rawTs : rawTs != null && rawTs !== '' ? [rawTs] : []).map(Number).filter((n) => isFinite(n) && n >= 0)
     const chars = Array.isArray(d.dub_characters) ? d.dub_characters.map(String) : d.dub_characters ? [String(d.dub_characters)] : []
     if (!audioPath && !ts.length) continue
     lines.push({
@@ -149,6 +170,7 @@ export function parsePack(files: Map<string, Uint8Array>, fallbackTitle: string)
     subtitle: info.subtitle ? String(info.subtitle) : undefined,
     authors,
     iconPath: find(String(info.icon ?? '')) ?? find('icon.png') ?? null,
+    characterOrder: Array.isArray(info.preselected_dub_characters) ? info.preselected_dub_characters.map(String) : [],
     videoPath,
     backingPath,
     lines,

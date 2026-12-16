@@ -48,7 +48,9 @@ function Envelope({
   onCommit,
   editable,
   color,
+  origin = 0,
 }: {
+  origin?: number
   env: Keyframe[]
   length: number
   pps: number
@@ -62,22 +64,22 @@ function Envelope({
   const vOf = (y: number) => clamp(((H - 4 - y) / (H - 8)) * 2, 0, 2)
   const pts = env.length ? env : [{ t: 0, v: 1 }]
   const path = [
-    `M0,${yOf(valueAt(env, 0))}`,
-    ...pts.map((k) => `L${k.t * pps},${yOf(k.v)}`),
-    `L${length * pps},${yOf(valueAt(env, length))}`,
+    `M0,${yOf(valueAt(env, origin))}`,
+    ...pts.filter((k) => k.t > origin && k.t < origin + length).map((k) => `L${(k.t - origin) * pps},${yOf(k.v)}`),
+    `L${length * pps},${yOf(valueAt(env, origin + length))}`,
   ].join(' ')
   const drag = useRef<number | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   const local = (e: React.PointerEvent) => {
     const r = svgRef.current!.getBoundingClientRect()
-    return { t: clamp((e.clientX - r.left) / pps, 0, length), v: vOf(e.clientY - r.top) }
+    return { t: origin + clamp((e.clientX - r.left) / pps, 0, length), v: vOf(e.clientY - r.top) }
   }
   return (
     <svg
       ref={svgRef}
       className={`absolute inset-0 h-full w-full ${editable ? 'cursor-crosshair' : 'pointer-events-none'}`}
       onPointerDown={(e) => {
-        if (!editable) return
+        if (!editable || e.button !== 0) return
         e.stopPropagation()
         const p = local(e)
         onCommit()
@@ -96,6 +98,22 @@ function Envelope({
         onChange(next)
       }}
       onPointerUp={() => (drag.current = null)}
+      onDoubleClick={(e) => {
+        // pointer capture routes the double-click here, so hit-test the nearest point
+        if (!editable) return
+        e.stopPropagation()
+        const r = svgRef.current!.getBoundingClientRect()
+        const x = e.clientX - r.left
+        const y = e.clientY - r.top
+        let best = -1
+        let bd = 12
+        env.forEach((k, j) => {
+          const dd = Math.hypot((k.t - origin) * pps - x, yOf(k.v) - y)
+          if (dd < bd) (bd = dd), (best = j)
+        })
+        drag.current = null
+        if (best >= 0) onChange(env.filter((_, j) => j !== best))
+      }}
     >
       <line x1={0} x2={length * pps} y1={yOf(1)} y2={yOf(1)} stroke="#ffffff22" strokeDasharray="3 3" />
       <path d={path} fill="none" stroke={color} strokeWidth={1.5} />
@@ -103,7 +121,7 @@ function Envelope({
         env.map((k, i) => (
           <circle
             key={i}
-            cx={k.t * pps}
+            cx={(k.t - origin) * pps}
             cy={yOf(k.v)}
             r={4.5}
             fill={color}
@@ -112,7 +130,8 @@ function Envelope({
             className="cursor-move"
             onPointerDown={(e) => {
               e.stopPropagation()
-              if (e.altKey || e.detail === 2) {
+              if (e.button !== 0) return
+              if (e.altKey) {
                 onCommit()
                 onChange(env.filter((_, j) => j !== i))
                 return
@@ -121,8 +140,14 @@ function Envelope({
               drag.current = i
               ;(svgRef.current as Element).setPointerCapture(e.pointerId)
             }}
+            onContextMenu={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              onCommit()
+              onChange(env.filter((_, j) => j !== i))
+            }}
           >
-            <title>{`${Math.round(20 * Math.log10(Math.max(0.0001, k.v)))} dB · double-click to delete`}</title>
+            <title>{`${Math.round(20 * Math.log10(Math.max(0.0001, k.v)))} dB · double-click or right-click to delete`}</title>
           </circle>
         ))}
     </svg>
@@ -131,7 +156,7 @@ function Envelope({
 
 type DragMode = 'slip' | 'trimL' | 'trimR'
 
-function TakeClip({ line, take, edit, pps, tool, selected }: { line: PackLine; take: Take; edit: LineEdit; pps: number; tool: 'select' | 'env'; selected: boolean }) {
+function TakeClip({ line, take, edit, pps, tool, selected, lane }: { line: PackLine; take: Take; edit: LineEdit; pps: number; tool: 'select' | 'env'; selected: boolean; lane: number }) {
   const updateLine = useStore((s) => s.updateLine)
   const commit = useStore((s) => s.commitHistory)
   const selectLine = useStore((s) => s.selectLine)
@@ -165,8 +190,8 @@ function TakeClip({ line, take, edit, pps, tool, selected }: { line: PackLine; t
 
   return (
     <div
-      className={`absolute top-1 bottom-1 overflow-hidden rounded-lg border ${selected ? 'ring-2 ring-amber' : ''} ${edit.muted ? 'opacity-40' : ''}`}
-      style={{ left: start * pps, width: len * pps, background: color + '26', borderColor: color + '99' }}
+      className={`absolute overflow-hidden rounded-lg border ${selected ? 'z-10 ring-2 ring-amber' : ''} ${edit.muted ? 'opacity-40' : ''}`}
+      style={{ left: start * pps, width: len * pps, top: lane * TRACK_H + 4, height: TRACK_H - 8, background: color + '26', borderColor: color + '99' }}
       onPointerDown={down('slip')}
       onPointerMove={move}
       onPointerUp={up}
@@ -176,6 +201,7 @@ function TakeClip({ line, take, edit, pps, tool, selected }: { line: PackLine; t
       {edit.fadeIn > 0 && <div className="pointer-events-none absolute top-0 left-0 h-full bg-gradient-to-r from-ink-950/70" style={{ width: edit.fadeIn * pps }} />}
       {edit.fadeOut > 0 && <div className="pointer-events-none absolute top-0 right-0 h-full bg-gradient-to-l from-ink-950/70" style={{ width: edit.fadeOut * pps }} />}
       <Envelope
+        origin={edit.trimIn}
         env={edit.envelope}
         length={len}
         pps={pps}
@@ -197,7 +223,7 @@ function TakeClip({ line, take, edit, pps, tool, selected }: { line: PackLine; t
   )
 }
 
-function GhostClip({ line, pps, selected }: { line: PackLine; pps: number; selected: boolean }) {
+function GhostClip({ line, pps, selected, lane }: { line: PackLine; pps: number; selected: boolean; lane: number }) {
   const selectLine = useStore((s) => s.selectLine)
   const color = charColor(line.characters[0])
   return (
@@ -206,14 +232,36 @@ function GhostClip({ line, pps, selected }: { line: PackLine; pps: number; selec
         e.stopPropagation()
         selectLine(line.id)
       }}
-      className={`absolute top-1 bottom-1 cursor-pointer overflow-hidden rounded-lg border border-dashed ${selected ? 'ring-2 ring-amber' : ''}`}
-      style={{ left: line.start * pps, width: Math.max(4, line.duration * pps), borderColor: color + '66' }}
+      className={`absolute cursor-pointer overflow-hidden rounded-lg border border-dashed ${selected ? 'z-10 ring-2 ring-amber' : ''}`}
+      style={{ left: line.start * pps, width: Math.max(4, line.duration * pps), top: lane * TRACK_H + 4, height: TRACK_H - 8, borderColor: color + '66' }}
       title={`Not recorded — original plays here\n${line.caption}`}
     >
       {line.audioKey && <ClipWave bufferKey={line.audioKey} from={0} width={line.duration * pps} color={'#7aa2ff40'} />}
       <span className="pointer-events-none absolute top-0.5 left-1.5 truncate text-[10px] text-ink-400" style={{ maxWidth: line.duration * pps - 8 }}>
         {line.caption}
       </span>
+    </div>
+  )
+}
+
+function TimeReadout() {
+  useEngine()
+  return <span className="tc mr-2 text-xs text-ink-400">{fmtTime(engine.time, true)}</span>
+}
+
+/** The only part of the timeline that re-renders every frame. */
+function Playhead({ pps, scroller }: { pps: number; scroller: React.RefObject<HTMLDivElement | null> }) {
+  useEngine()
+  const t = engine.time
+  useEffect(() => {
+    const s = scroller.current
+    if (!s || !engine.playing) return
+    const x = t * pps
+    if (x < s.scrollLeft + 40 || x > s.scrollLeft + s.clientWidth - HEAD_W - 60) s.scrollLeft = Math.max(0, x - 120)
+  }, [t, pps, scroller])
+  return (
+    <div className="pointer-events-none absolute top-0 bottom-0 z-20 w-px bg-amber" style={{ left: HEAD_W + t * pps }}>
+      <div className="absolute -top-0 -left-[5px] h-0 w-0 border-x-[5px] border-t-[7px] border-x-transparent border-t-amber" />
     </div>
   )
 }
@@ -233,9 +281,6 @@ export default function Timeline() {
   const [pps, setPps] = useState(80)
   const [tool, setTool] = useState<'select' | 'env'>('select')
   const scroller = useRef<HTMLDivElement>(null)
-  useEngine()
-  const t = engine.time
-
   const takeById = useMemo(() => new Map(takes.map((x) => [x.id, x])), [takes])
   const tracks = useMemo(() => {
     const names = pack.characters.length ? pack.characters : ['Voices']
@@ -244,13 +289,6 @@ export default function Timeline() {
   const orphan = pack.characters.length ? pack.lines.filter((l) => !l.characters.length) : []
   const width = (pack.duration + 2) * pps
 
-  // follow playhead
-  useEffect(() => {
-    const s = scroller.current
-    if (!s || !engine.playing) return
-    const x = t * pps
-    if (x < s.scrollLeft + 40 || x > s.scrollLeft + s.clientWidth - HEAD_W - 60) s.scrollLeft = Math.max(0, x - 120)
-  }, [t, pps])
 
   const seekFromEvent = (e: React.PointerEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -301,7 +339,7 @@ export default function Timeline() {
           <Wand2 size={15} /> Align all
         </button>
         <div className="ml-auto flex items-center gap-1">
-          <span className="tc mr-2 text-xs text-ink-400">{fmtTime(t, true)}</span>
+          <TimeReadout />
           <IconBtn onClick={() => setPps((p) => Math.max(10, p / 1.4))} title="Zoom out (-)">
             <ZoomOut size={16} />
           </IconBtn>
@@ -337,8 +375,25 @@ export default function Timeline() {
 
           {[...tracks, ...(orphan.length ? [{ name: 'Other', lines: orphan }] : [])].map((tr) => {
             const allMuted = tr.lines.every((l) => project.lines[l.id]?.muted)
+            // stack overlapping clips of the same character into sub-lanes
+            const spans = tr.lines.map((l) => {
+              const e = editFor(project, l.id)
+              const tk = e.activeTakeId ? takeById.get(e.activeTakeId) : undefined
+              const a = tk ? l.start + e.offset + e.trimIn : l.start
+              const z = tk ? a + Math.max(0.02, tk.duration - e.trimIn - e.trimOut) : l.start + l.duration
+              return { l, e, tk, a, z }
+            })
+            const laneEnds: number[] = []
+            const lanes = new Map<string, number>()
+            for (const sp of [...spans].sort((x, y) => x.a - y.a)) {
+              let k = laneEnds.findIndex((end) => end <= sp.a + 0.001)
+              if (k < 0) k = laneEnds.push(0) - 1
+              laneEnds[k] = sp.z
+              lanes.set(sp.l.id, k)
+            }
+            const nLanes = Math.max(1, laneEnds.length)
             return (
-              <div key={tr.name} className="flex border-b border-ink-800" style={{ height: TRACK_H }}>
+              <div key={tr.name} className="flex border-b border-ink-800" style={{ height: TRACK_H * nLanes }}>
                 <div className="sticky left-0 z-10 flex shrink-0 items-center gap-2 border-r border-ink-700 bg-ink-850 px-2" style={{ width: HEAD_W }}>
                   <span className="h-6 w-1.5 rounded-full" style={{ background: charColor(tr.name) }} />
                   <span className="min-w-0 flex-1 truncate text-xs font-semibold">{tr.name}</span>
@@ -347,11 +402,14 @@ export default function Timeline() {
                   </button>
                 </div>
                 <div className="relative flex-1" onPointerDown={seekFromEvent}>
-                  {tr.lines.map((l) => {
-                    const e = editFor(project, l.id)
-                    const tk = e.activeTakeId ? takeById.get(e.activeTakeId) : undefined
-                    return tk ? <TakeClip key={l.id} line={l} take={tk} edit={e} pps={pps} tool={tool} selected={selected === l.id} /> : <GhostClip key={l.id} line={l} pps={pps} selected={selected === l.id} />
-                  })}
+                  {spans.map(({ l, e, tk }) =>
+                    tk ? (
+                      <TakeClip key={l.id} line={l} take={tk} edit={e} pps={pps} tool={tool} selected={selected === l.id} lane={lanes.get(l.id) ?? 0} />
+                    ) : (
+                      <GhostClip key={l.id} line={l} pps={pps} selected={selected === l.id} lane={lanes.get(l.id) ?? 0} />
+                    ),
+                  )}
+                  {nLanes > 1 && <span className="pointer-events-none absolute top-1 right-2 text-[9px] text-ink-500">{nLanes} overlapping lanes</span>}
                 </div>
               </div>
             )
@@ -387,10 +445,7 @@ export default function Timeline() {
             </div>
           )}
 
-          {/* playhead */}
-          <div className="pointer-events-none absolute top-0 bottom-0 z-20 w-px bg-amber" style={{ left: HEAD_W + t * pps }}>
-            <div className="absolute -top-0 -left-[5px] h-0 w-0 border-x-[5px] border-t-[7px] border-x-transparent border-t-amber" />
-          </div>
+          <Playhead pps={pps} scroller={scroller} />
         </div>
       </div>
 

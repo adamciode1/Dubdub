@@ -3,7 +3,7 @@
  * (audio is master, video is drift-corrected), and runs ADR-style record passes.
  */
 import { beep, bufferFor, getCtx } from './audio'
-import { planClips, scheduleMix, type MixOptions } from './mixer'
+import { masterChain, planClips, scheduleMix, type MixOptions } from './mixer'
 import { mic } from './recorder'
 import type { Pack, PackLine, Project, Take } from './types'
 import { dbToGain } from './util'
@@ -59,14 +59,7 @@ class Engine {
 
   private out() {
     const ctx = getCtx()
-    if (!this.master) {
-      this.master = ctx.createGain()
-      const lim = ctx.createDynamicsCompressor()
-      lim.threshold.value = -2
-      lim.ratio.value = 20
-      lim.attack.value = 0.002
-      this.master.connect(lim).connect(ctx.destination)
-    }
+    if (!this.master) this.master = masterChain(ctx, this.masterDb)
     this.master.gain.value = dbToGain(this.masterDb)
     return this.master
   }
@@ -247,8 +240,10 @@ class Engine {
       },
     )
     if (began) {
-      const comp = (ctx.outputLatency || 0) + (ctx.baseLatency || 0) + cfg.latencyMs / 1000
+      const comp = (ctx.outputLatency || 0) + (ctx.baseLatency || 0) + mic.inputLatency + cfg.latencyMs / 1000
       const endCtx = Math.min(ctx.currentTime, lineCtx + (to - line.start))
+      // keep capturing for the latency window so the end of the take isn't cut off
+      if (comp > 0) await new Promise((r) => setTimeout(r, comp * 1000 + 60))
       const samples = mic.end(lineCtx - head + comp, endCtx + comp)
       if (samples.length > ctx.sampleRate * 0.2) captured = { samples, sampleRate: ctx.sampleRate, head }
     }

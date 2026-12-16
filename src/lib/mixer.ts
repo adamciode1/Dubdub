@@ -95,17 +95,23 @@ function impulse(ctx: BaseAudioContext, seconds: number, decay: number) {
   }
   return b
 }
-function shaper(ctx: BaseAudioContext, amount: number) {
+/** Soft clipper with unity small-signal gain: quiet speech passes at its level, peaks saturate. */
+function shaper(ctx: BaseAudioContext, drive: number) {
   const ws = ctx.createWaveShaper()
-  const n = 1024
+  const n = 2048
   const curve = new Float32Array(n)
   for (let i = 0; i < n; i++) {
     const x = (i / (n - 1)) * 2 - 1
-    curve[i] = ((1 + amount) * x) / (1 + amount * Math.abs(x))
+    curve[i] = Math.tanh(drive * x) / drive
   }
   ws.curve = curve
   ws.oversample = '2x'
   return ws
+}
+const makeup = (ctx: BaseAudioContext, db: number) => {
+  const g = ctx.createGain()
+  g.gain.value = dbToGain(db)
+  return g
 }
 const biq = (ctx: BaseAudioContext, type: BiquadFilterType, f: number, q = 0.7) => {
   const b = ctx.createBiquadFilter()
@@ -123,11 +129,11 @@ export function buildFx(ctx: BaseAudioContext, fx: FxPreset, when: number, stopA
   }
   switch (fx) {
     case 'radio':
-      return chain(biq(ctx, 'highpass', 450), biq(ctx, 'lowpass', 3200), shaper(ctx, 4), ctx.createDynamicsCompressor())
+      return chain(biq(ctx, 'highpass', 450), biq(ctx, 'lowpass', 3200), makeup(ctx, 4), shaper(ctx, 2.5))
     case 'phone':
-      return chain(biq(ctx, 'highpass', 320, 1), biq(ctx, 'lowpass', 3300, 1), shaper(ctx, 8))
+      return chain(biq(ctx, 'highpass', 320, 1), biq(ctx, 'lowpass', 3300, 1), makeup(ctx, 6), shaper(ctx, 3), makeup(ctx, -1.5))
     case 'megaphone':
-      return chain(biq(ctx, 'highpass', 900, 1.2), biq(ctx, 'peaking', 2000, 1), biq(ctx, 'lowpass', 4500), shaper(ctx, 30))
+      return chain(biq(ctx, 'highpass', 700, 0.9), biq(ctx, 'lowpass', 4500), makeup(ctx, 12), shaper(ctx, 3), makeup(ctx, -5))
     case 'underwater':
       return chain(biq(ctx, 'lowpass', 550, 4), biq(ctx, 'lowshelf', 200))
     case 'room':
@@ -165,7 +171,12 @@ export function buildFx(ctx: BaseAudioContext, fx: FxPreset, when: number, stopA
 }
 
 /** Render the composite gain curve of a clip from `fromT` (clip-local, seconds) to its end. */
-function gainCurve(edit: LineEdit, length: number, fromT: number, res = 0.01) {
+/**
+ * Composite gain curve of a clip from clip-local `fromT` to its end.
+ * Keyframes are anchored to the take audio (buffer time = bufOffset + clip time), so trimming
+ * a clip never moves its automation relative to the words.
+ */
+function gainCurve(edit: LineEdit, length: number, fromT: number, bufOffset = 0, res = 0.01) {
   const n = Math.max(2, Math.ceil((length - fromT) / res) + 1)
   const c = new Float32Array(n)
   const base = dbToGain(edit.gainDb)
@@ -174,7 +185,7 @@ function gainCurve(edit: LineEdit, length: number, fromT: number, res = 0.01) {
     let f = 1
     if (edit.fadeIn > 0 && t < edit.fadeIn) f *= t / edit.fadeIn
     if (edit.fadeOut > 0 && t > length - edit.fadeOut) f *= Math.max(0, (length - t) / edit.fadeOut)
-    c[i] = base * valueAt(edit.envelope, t) * f
+    c[i] = base * valueAt(edit.envelope, bufOffset + t) * f
   }
   return c
 }
@@ -209,12 +220,12 @@ export async function scheduleMix(
     src.buffer = buf
     const [fxIn, fxOut] = buildFx(ctx, edit.fx, when, when + dur + 3)
     const g = ctx.createGain()
-    const curve = gainCurve(edit, length, into)
-    g.gain.setValueAtTime(curve[0], when)
+    const curve = gainCurve(edit, length, into, bufOffset)
+    g.gain.value = curve[0]
     try {
       g.gain.setValueCurveAtTime(curve, when, Math.max(0.02, length - into))
     } catch {
-      /* zero-length */
+      g.gain.setValueAtTime(curve[0], when)
     }
     let tail: AudioNode = g
     if (edit.pan && 'createStereoPanner' in ctx) {
@@ -256,7 +267,7 @@ export async function scheduleMix(
         if (b.duckDb && takeSpans.some(([a, z]) => t > a - 0.08 && t < z + 0.15)) v *= duck
         curve[i] = v
       }
-      g.gain.setValueAtTime(curve[0], t0)
+      g.gain.value = curve[0]
       g.gain.setValueCurveAtTime(curve, t0, Math.max(0.02, len))
       src.connect(g).connect(dest)
       src.start(t0, opts.from, len)
@@ -266,21 +277,44 @@ export async function scheduleMix(
   return sources
 }
 
+/** Master bus: gain + a transparent brick-wall limiter (identical for preview and export). */
+export function masterChain(ctx: BaseAudioContext, masterDb: number) {
+  const master = ctx.createGain()
+  master.gain.value = dbToGain(masterDb)
+  const lim = ctx.createDynamicsCompressor()
+  lim.threshold.value = -1
+  lim.knee.value = 0
+  lim.ratio.value = 20
+  lim.attack.value = 0.002
+  lim.release.value = 0.12
+  master.connect(lim).connect(ctx.destination)
+  return master
+}
+
 /** Offline render of the full scene → AudioBuffer. */
 export async function renderMix(pack: Pack, project: Project | null, takes: Take[], opts: Partial<MixOptions> = {}) {
   const sr = 48000
   const dur = Math.max(1, pack.duration)
   const off = new OfflineAudioContext(2, Math.ceil(dur * sr), sr)
-  const master = off.createGain()
-  master.gain.value = dbToGain(project?.masterDb ?? 0)
-  // gentle limiter so stacked takes don't clip
-  const lim = off.createDynamicsCompressor()
-  lim.threshold.value = -2
-  lim.knee.value = 0
-  lim.ratio.value = 20
-  lim.attack.value = 0.002
-  lim.release.value = 0.1
-  master.connect(lim).connect(off.destination)
+  const master = masterChain(off, project?.masterDb ?? 0)
   await scheduleMix(off, master, pack, project, takes, { from: 0, useTakes: true, ...opts }, 0)
-  return off.startRendering()
+  const out = await off.startRendering()
+  // The compressor has no lookahead; catch any overshoot so exports never clip (ceiling -0.3 dBFS).
+  let peak = 0
+  for (let c = 0; c < out.numberOfChannels; c++) {
+    const d = out.getChannelData(c)
+    for (let i = 0; i < d.length; i++) {
+      const v = d[i] < 0 ? -d[i] : d[i]
+      if (v > peak) peak = v
+    }
+  }
+  const ceil = 0.966
+  if (peak > ceil) {
+    const g = ceil / peak
+    for (let c = 0; c < out.numberOfChannels; c++) {
+      const d = out.getChannelData(c)
+      for (let i = 0; i < d.length; i++) d[i] *= g
+    }
+  }
+  return out
 }

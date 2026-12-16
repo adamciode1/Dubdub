@@ -18,6 +18,7 @@ export interface Settings {
   autoAdvance: boolean
   autoTrim: boolean
   autoAlign: boolean
+  matchLevel: boolean
   showNsfw: boolean
   rhythmo: boolean
   playerName: string
@@ -35,6 +36,7 @@ const defaultSettings: Settings = {
   autoAdvance: true,
   autoTrim: true,
   autoAlign: false,
+  matchLevel: true,
   showNsfw: false,
   rhythmo: true,
   playerName: '',

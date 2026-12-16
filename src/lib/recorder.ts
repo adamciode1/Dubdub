@@ -40,6 +40,11 @@ export class Mic {
   private capturing = false
   level = 0
   settingsKey = ''
+  /** Input latency reported by the browser for this mic (seconds), compensated on every take. */
+  get inputLatency() {
+    const l = (this.stream?.getAudioTracks()[0]?.getSettings() as { latency?: number } | undefined)?.latency
+    return typeof l === 'number' && isFinite(l) && l >= 0 && l < 0.5 ? l : 0
+  }
 
   async open(s: MicSettings) {
     const key = JSON.stringify(s)

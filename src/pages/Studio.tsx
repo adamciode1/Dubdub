@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Ear, Mic, Play, Square, Clapperboard, Slider
 import { useStore, currentLine } from '../store'
 import { engine } from '../lib/engine'
 import { mic } from '../lib/recorder'
-import { useEngine, useBlobUrl } from '../lib/hooks'
+import { useEngineStatus, useBlobUrl } from '../lib/hooks'
 import { makeTake } from '../lib/takes'
 import { editFor } from '../lib/mixer'
 import { importSession } from '../lib/export'
@@ -81,7 +81,7 @@ function StudioInner() {
   const [keys, setKeys] = useState(false)
   const sessionRef = useRef<HTMLInputElement>(null)
   const icon = useBlobUrl(pack.iconKey)
-  useEngine()
+  useEngineStatus()
 
   const edit = editFor(project, line.id)
   const activeTake = takes.find((t) => t.id === edit.activeTakeId) ?? null
@@ -146,6 +146,7 @@ function StudioInner() {
       const { take, edit } = await makeTake(st.pack!.id, ln, r, {
         autoTrim: st.settings.autoTrim,
         autoAlign: st.settings.autoAlign,
+        matchLevel: st.settings.matchLevel,
         player: st.settings.playerName || undefined,
       })
       await addTake(take, false)

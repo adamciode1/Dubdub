@@ -1,9 +1,11 @@
-import { Play, Star, Trash2, Download, Square, Minus, Plus, RotateCcw } from 'lucide-react'
+import { Play, Star, Trash2, Download, Square, Minus, Plus, RotateCcw, Gauge } from 'lucide-react'
 import { useMemo } from 'react'
 import { useStore } from '../../store'
 import { editFor } from '../../lib/mixer'
+import { bufferFor, sliceBuffer } from '../../lib/audio'
+import { levelMatchDb } from '../../lib/takes'
 import { engine } from '../../lib/engine'
-import { useEngine } from '../../lib/hooks'
+import { useEngineStatus } from '../../lib/hooks'
 import { getFile } from '../../lib/db'
 import { downloadBlob, fmtTime, safeName, timeAgo } from '../../lib/util'
 import { FX_PRESETS, type PackLine, type FxPreset } from '../../lib/types'
@@ -17,7 +19,7 @@ export default function TakesPanel({ line }: { line: PackLine }) {
   const updateLine = useStore((s) => s.updateLine)
   const commit = useStore((s) => s.commitHistory)
   const deleteTake = useStore((s) => s.deleteTake)
-  useEngine()
+  useEngineStatus()
   const edit = editFor(project, line.id)
   const active = takes.find((t) => t.id === edit.activeTakeId) ?? null
 
@@ -101,6 +103,17 @@ export default function TakesPanel({ line }: { line: PackLine }) {
               <Plus size={14} />
             </IconBtn>
           </div>
+          <button
+            className="flex items-center gap-1.5 self-start rounded-md px-2 py-1 text-xs text-amber hover:bg-amber/10 disabled:opacity-40"
+            disabled={!line.audioKey}
+            title="Set this take's volume to the original actor's loudness"
+            onClick={async () => {
+              const [o, tb] = await Promise.all([bufferFor(line.audioKey!), bufferFor(active.blobKey)])
+              updateLine(line.id, { gainDb: levelMatchDb(o, sliceBuffer(tb, edit.trimIn, tb.duration - edit.trimOut)) })
+            }}
+          >
+            <Gauge size={13} /> Match original loudness
+          </button>
           <Slider label="Volume" min={-24} max={12} step={0.5} value={edit.gainDb} onCommit={commit} onChange={(v) => updateLine(line.id, { gainDb: v }, { history: false })} format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`} />
           <Slider label="Pan" min={-1} max={1} step={0.05} value={edit.pan} onCommit={commit} onChange={(v) => updateLine(line.id, { pan: v }, { history: false })} format={(v) => (Math.abs(v) < 0.03 ? 'C' : v < 0 ? `L${Math.round(-v * 100)}` : `R${Math.round(v * 100)}`)} />
           <div className="grid grid-cols-2 gap-3">
