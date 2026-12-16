@@ -92,6 +92,14 @@ function StudioInner() {
     engine.masterDb = project?.masterDb ?? 0
   }, [project?.masterDb])
   useEffect(() => () => engine.stop(), [])
+  // party mode: jump to my first line (prefer an unrecorded one)
+  useEffect(() => {
+    if (!party || party.has(line.id)) return
+    const s = useStore.getState()
+    const mine = s.pack!.lines.filter((l) => party.has(l.id))
+    const target = mine.find((l) => !s.project?.lines[l.id]?.activeTakeId) ?? mine[0]
+    if (target) setLine(target.index)
+  }, [party]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const nextLine = useCallback(
     (dir: 1 | -1, onlyUnrecorded = false) => {

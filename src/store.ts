@@ -80,7 +80,7 @@ interface State {
   go(r: Route): void
   notify(text: string, kind?: 'error' | 'ok'): void
   refreshPacks(): Promise<void>
-  openPack(id: string, line?: number): Promise<void>
+  openPack(id: string, line?: number, navigate?: boolean): Promise<void>
   closePack(): void
   setLine(i: number): void
   setCharacterFilter(c: string | null): void
@@ -107,6 +107,8 @@ const saveProject = (p: Project) => {
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => db.putProject(p), 300)
 }
+
+const scheduleDismiss = (key: string) => setTimeout(() => useStore.getState().removeImport(key), 9000)
 
 const routeFromHash = (): Route => {
   const h = location.hash.replace('#/', '').split('?')[0].split('/')[0]
@@ -143,14 +145,16 @@ export const useStore = create<State>((set, get) => ({
   async refreshPacks() {
     set({ packs: await db.listPacks() })
   },
-  async openPack(id, line = 0) {
+  async openPack(id, line = 0, navigate = true) {
     const pack = await db.getPack(id)
     if (!pack) return get().notify('Pack not found in this browser', 'error')
     const project = (await db.getProject(id)) ?? defaultProject(id)
     const takes = await db.listTakes(id)
     set({ pack, project, takes, lineIndex: Math.min(line, pack.lines.length - 1), history: [], future: [], characterFilter: null, selectedLineId: null })
-    history.replaceState(null, '', `#/studio/${encodeURIComponent(id)}`)
-    set({ route: 'studio' })
+    if (navigate) {
+      history.replaceState(null, '', `#/studio/${encodeURIComponent(id)}`)
+      set({ route: 'studio' })
+    }
     db.kvSet('lastPack', id)
   },
   closePack() {
@@ -175,6 +179,7 @@ export const useStore = create<State>((set, get) => ({
       const pack = await importLocalZip(file, (progress) => upd({ progress }))
       upd({ packId: pack.id, title: pack.title })
       await get().refreshPacks()
+      scheduleDismiss(key)
       return pack
     } catch (e) {
       upd({ error: (e as Error).message, progress: { phase: 'error', progress: 0, message: (e as Error).message } })
@@ -205,6 +210,7 @@ export const useStore = create<State>((set, get) => ({
       )
       upd({ packId: pack.id, title: pack.title })
       await get().refreshPacks()
+      scheduleDismiss(key)
       return pack
     } catch (e) {
       const msg = (e as Error).message
@@ -224,6 +230,7 @@ export const useStore = create<State>((set, get) => ({
       const pack = await importPackZip(data, { type: 'url', url }, { onProgress: (progress) => upd({ progress }), fallbackTitle: title })
       upd({ packId: pack.id, title: pack.title })
       await get().refreshPacks()
+      scheduleDismiss(key)
       return pack
     } catch (e) {
       upd({ error: (e as Error).message, progress: { phase: 'error', progress: 0, message: (e as Error).message } })

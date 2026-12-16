@@ -6,7 +6,8 @@ import { Progress } from './components/ui'
 import Library from './pages/Library'
 import Browse from './pages/Browse'
 import Studio from './pages/Studio'
-import Party from './pages/Party'
+import Party, { Premiere } from './pages/Party'
+import { useParty } from './lib/party'
 import Maker from './pages/Maker'
 import Help from './pages/Help'
 
@@ -145,6 +146,7 @@ export default function App() {
   const pack = useStore((s) => s.pack)
   const refreshPacks = useStore((s) => s.refreshPacks)
   const openPack = useStore((s) => s.openPack)
+  const partyStatus = useParty((s) => s.status)
 
   useEffect(() => {
     refreshPacks().then(async () => {
@@ -206,6 +208,7 @@ export default function App() {
           </button>
         ))}
       </nav>
+      {partyStatus === 'premiere' && <Premiere />}
       <ImportQueue />
       <Toast />
       <GlobalDrop />

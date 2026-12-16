@@ -17,6 +17,7 @@
     "lucide-react": "^1.93.0",
     "nanoid": "^6.0.2",
     "peerjs": "^1.5.5",
+    "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"
@@ -24,6 +25,7 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.12",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vercel/node": "^41.0.0",
