@@ -13,8 +13,14 @@ export default async function handler(req: Request): Promise<Response> {
     headers: { accept: 'application/json', 'user-agent': 'DubDub/1.0 (+https://github.com/adamciode1/Dubdub)' },
   })
   const body = await r.text()
-  const ok = r.ok && (r.headers.get('content-type') ?? '').includes('json')
-  return new Response(ok ? body : JSON.stringify({ error: `GameBanana ${r.status}` }), {
+  let ok = r.ok
+  if (ok)
+    try {
+      JSON.parse(body) // some endpoints send JSON with a text/html content-type
+    } catch {
+      ok = false
+    }
+  return new Response(ok ? body : JSON.stringify({ error: `GameBanana ${r.status}`, snippet: body.slice(0, 120) }), {
     status: ok ? 200 : 502,
     headers: {
       'content-type': 'application/json',
