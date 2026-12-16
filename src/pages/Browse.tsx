@@ -87,6 +87,7 @@ export default function Browse() {
   }, [packs])
 
   useEffect(() => {
+    setError('')
     setCat('')
     setSort(source.sorts[0].id)
     setCats([])

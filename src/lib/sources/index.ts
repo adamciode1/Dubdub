@@ -1,4 +1,4 @@
-import { gamebanana } from './gamebanana'
+import { gamebanana, gbJson } from './gamebanana'
 import type { CatalogItem, CatalogPage, CatalogQuery, PackSourceAdapter } from './types'
 
 interface MirrorEntry {
@@ -82,8 +82,9 @@ const thumbCache = new Map<string, Promise<string | undefined>>()
 export function gbThumb(id: string) {
   let p = thumbCache.get(id)
   if (!p) {
-    p = fetch(`https://gamebanana.com/apiv11/Mod/${id}?_csvProperties=_aPreviewMedia`)
-      .then((r) => r.json())
+    p = gbJson<{ _aPreviewMedia?: { _aImages?: { _sBaseUrl: string; _sFile: string; _sFile530?: string }[] } }>(
+      `https://gamebanana.com/apiv11/Mod/${id}?_csvProperties=_aPreviewMedia`,
+    )
       .then((d) => {
         const i = d?._aPreviewMedia?._aImages?.[0]
         return i ? `${i._sBaseUrl}/${i._sFile530 ?? i._sFile}` : undefined

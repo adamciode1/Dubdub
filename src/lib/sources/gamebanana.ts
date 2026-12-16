@@ -1,6 +1,6 @@
 /**
  * GameBanana adapter — the community home of Choicer Voicer "Dub Mode" packs.
- * The public apiv11 sends `Access-Control-Allow-Origin: *` for the API and its file CDN,
+ * API calls go through a small cached edge relay; pack files come straight from GameBanana's CDN,
  * so browsing and importing happen entirely in the user's browser.
  */
 import type { CatalogItem, CatalogQuery, CatalogPage, CatalogDetail, PackSourceAdapter } from './types'
@@ -49,11 +49,23 @@ const toItem = (r: GbRecord): CatalogItem => ({
 
 let catsCache: { id: string; name: string; count: number }[] | null = null
 
-async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+/**
+ * GameBanana JSON via our edge relay (cached; avoids the Cloudflare bot challenge some browsers,
+ * notably iOS Safari, get on direct API calls). Falls back to a direct request.
+ */
+export async function gbJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const path = url.replace('https://gamebanana.com', '')
+  try {
+    const r = await fetch(`/api/gb?p=${encodeURIComponent(path)}`, { signal })
+    if (r.ok) return (await r.json()) as T
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e
+  }
   const r = await fetch(url, { signal })
   if (!r.ok) throw new Error(`GameBanana ${r.status}`)
   return r.json() as Promise<T>
 }
+const getJson = gbJson
 
 export const gamebanana: PackSourceAdapter = {
   id: 'gamebanana',
