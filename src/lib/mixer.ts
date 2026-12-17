@@ -160,7 +160,7 @@ function shaper(ctx: BaseAudioContext, drive: number) {
     curve[i] = Math.tanh(drive * x) / drive
   }
   ws.curve = curve
-  ws.oversample = '2x'
+  ws.oversample = 'none' // oversampling adds latency in Chrome and would shift FX'd takes off sync
   return ws
 }
 const makeup = (ctx: BaseAudioContext, db: number) => {
@@ -400,6 +400,38 @@ export function masterChain(ctx: BaseAudioContext, masterDb: number) {
   return master
 }
 
+/**
+ * The browser's DynamicsCompressor (our master limiter) has a fixed lookahead delay (~7 ms in Chrome).
+ * Measured once per sample rate so preview, recording compensation and export stay sample-exact.
+ */
+const limiterDelays = new Map<number, Promise<number>>()
+export function limiterDelay(sr: number): Promise<number> {
+  let p = limiterDelays.get(sr)
+  if (!p) {
+    p = (async () => {
+      const ctx = new OfflineAudioContext(1, Math.round(sr * 0.25), sr)
+      const buf = ctx.createBuffer(1, ctx.length, sr)
+      const x = buf.getChannelData(0)
+      for (let i = 0; i < 2000; i++) x[500 + i] = 0.2 * Math.sin((2 * Math.PI * 1000 * i) / sr) * Math.sin((Math.PI * i) / 2000)
+      const s = ctx.createBufferSource()
+      s.buffer = buf
+      s.connect(masterChain(ctx, 0))
+      s.start()
+      const y = (await ctx.startRendering()).getChannelData(0)
+      let best = -Infinity
+      let bk = 0
+      for (let k = 0; k < Math.round(sr * 0.05); k++) {
+        let c = 0
+        for (let i = 500; i < 2500; i++) c += x[i] * (y[i + k] ?? 0)
+        if (c > best) (best = c), (bk = k)
+      }
+      return bk / sr
+    })().catch(() => 0)
+    limiterDelays.set(sr, p)
+  }
+  return p
+}
+
 /** Offline render of the full scene → AudioBuffer. */
 export async function renderMix(pack: Pack, project: Project | null, takes: Take[], opts: Partial<MixOptions> = {}) {
   const sr = 48000
@@ -407,7 +439,11 @@ export async function renderMix(pack: Pack, project: Project | null, takes: Take
   const off = new OfflineAudioContext(2, Math.ceil(dur * sr), sr)
   const master = masterChain(off, project?.masterDb ?? 0)
   await scheduleMix(off, master, pack, project, takes, { from: 0, useTakes: true, ...opts }, 0)
-  const out = await off.startRendering()
+  const rendered = await off.startRendering()
+  // remove the limiter's lookahead delay so exported audio lines up with the video exactly
+  const shift = Math.round((await limiterDelay(sr)) * sr)
+  const out = off.createBuffer(rendered.numberOfChannels, rendered.length, sr)
+  for (let c = 0; c < rendered.numberOfChannels; c++) out.copyToChannel(rendered.getChannelData(c).subarray(shift), c)
   // The compressor has no lookahead; catch any overshoot so exports never clip (ceiling -0.3 dBFS).
   let peak = 0
   for (let c = 0; c < out.numberOfChannels; c++) {

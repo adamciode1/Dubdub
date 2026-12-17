@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Search, Download, ExternalLink, Eye, Heart, Loader2, Check, ShieldCheck, EyeOff, Mic } from 'lucide-react'
+import { Search, Download, ExternalLink, Eye, Heart, Loader2, Check, ShieldCheck, EyeOff, Mic, Users } from 'lucide-react'
 import { useStore } from '../store'
 import { SOURCES, gbThumb } from '../lib/sources'
-import type { CatalogDetail, CatalogItem } from '../lib/sources/types'
+import { ROLE_BUCKETS, loadRolesIndex, searchByRoles, type RoleBucket } from '../lib/sources/roles'
+import type { CatalogDetail, CatalogItem, CatalogQuery } from '../lib/sources/types'
 import { useDebounced } from '../lib/hooks'
 import { Button, Modal } from '../components/ui'
 import { fmtBytes } from '../lib/util'
@@ -62,6 +63,24 @@ export default function Browse() {
   const [q, setQ] = useState('')
   const dq = useDebounced(q, 350)
   const [cat, setCat] = useState('')
+  const [roleF, setRoleF] = useState<RoleBucket | ''>(() => (new URLSearchParams(location.hash.split('?')[1] ?? '').get('roles') as RoleBucket) || '')
+  const [checking, setChecking] = useState<{ done: number; total: number } | null>(null)
+  const [unresolved, setUnresolved] = useState(0)
+  const [roleIndex, setRoleIndex] = useState<Map<number, { r?: number; e?: string; ln?: number }>>(new Map())
+  useEffect(() => {
+    loadRolesIndex().then((d) => setRoleIndex(d.items))
+  }, [])
+  // one search function for both modes: role filter -> role table, otherwise the live source
+  const runSearch = (q: CatalogQuery, signal?: AbortSignal) => {
+    if (!roleF) return source.search(q, signal)
+    if (source.id === 'gamebanana')
+      return searchByRoles({ ...q, roles: roleF }, (done, total) => setChecking(total ? { done, total } : null)).then((r) => {
+        setChecking(null)
+        setUnresolved(r.unresolved)
+        return r
+      })
+    return source.search({ ...q, roles: roleF }, signal)
+  }
   const [sort, setSort] = useState(source.sorts[0].id)
   const [cats, setCats] = useState<{ id: string; name: string; count: number }[]>([])
   const [items, setItems] = useState<CatalogItem[]>([])
@@ -100,8 +119,7 @@ export default function Browse() {
     setLoading(true)
     setError('')
     setPage(1)
-    source
-      .search({ query: dq, category: cat, sort, page: 1, perPage: 24 }, ac.signal)
+    runSearch({ query: dq, category: cat, sort, page: 1, perPage: 24 }, ac.signal)
       .then((r) => {
         setItems(r.items)
         setTotal(r.total)
@@ -110,13 +128,12 @@ export default function Browse() {
       .catch((e) => e.name !== 'AbortError' && setError(e.message))
       .finally(() => setLoading(false))
     return () => ac.abort()
-  }, [source, dq, cat, sort])
+  }, [source, dq, cat, sort, roleF]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadMore = () => {
     if (loading || !hasMore) return
     setLoading(true)
-    source
-      .search({ query: dq, category: cat, sort, page: page + 1, perPage: 24 })
+    runSearch({ query: dq, category: cat, sort, page: page + 1, perPage: 24 })
       .then((r) => {
         setItems((it) => [...it, ...r.items.filter((x) => !it.some((y) => y.id === x.id))])
         setHasMore(r.hasMore)
@@ -197,6 +214,23 @@ export default function Browse() {
         >
           {settings.showNsfw ? <Eye size={15} /> : <EyeOff size={15} />} Mature
         </button>
+        <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-1" data-testid="role-filter">
+          <span className="mr-1 shrink-0 text-xs font-semibold tracking-wide text-ink-400 uppercase">Roles</span>
+          <Chip active={!roleF} onClick={() => setRoleF('')}>
+            Any
+          </Chip>
+          {ROLE_BUCKETS.map((b) => (
+            <Chip key={b} active={roleF === b} onClick={() => setRoleF(roleF === b ? '' : b)}>
+              {b === '4+' ? 'More than 4' : b === '1' ? '1 role' : `${b} roles`}
+            </Chip>
+          ))}
+          {checking && (
+            <span className="ml-2 flex shrink-0 items-center gap-1 text-xs text-ink-400">
+              <Loader2 size={12} className="animate-spin" /> checking {checking.total - checking.done} new packs…
+            </span>
+          )}
+          {roleF && !checking && unresolved > 0 && <span className="ml-2 shrink-0 text-xs text-ink-500">{unresolved} packs couldn’t be read right now</span>}
+        </div>
         <div className="flex w-full gap-1.5 overflow-x-auto pb-1">
           <Chip active={!cat} onClick={() => setCat('')}>
             All
@@ -227,6 +261,14 @@ export default function Browse() {
                 <div className="mt-2 flex items-center gap-2 text-[11px] text-ink-400">
                   <span className="truncate">{it.author}</span>
                   {it.category && <span className="shrink-0 rounded bg-ink-700 px-1.5 py-0.5">{it.category}</span>}
+                  {(() => {
+                    const ri = it.roles ?? (roleIndex.get(Number(it.resolveTo?.id ?? it.id))?.ln ? roleIndex.get(Number(it.resolveTo?.id ?? it.id))?.r : undefined)
+                    return ri ? (
+                      <span className="flex shrink-0 items-center gap-1 rounded bg-amber/15 px-1.5 py-0.5 font-semibold text-amber" data-roles={ri} title={it.characters?.join(', ')}>
+                        <Users size={10} /> {ri}
+                      </span>
+                    ) : null
+                  })()}
                 </div>
                 <div className="mt-2.5">
                   {mine ? (

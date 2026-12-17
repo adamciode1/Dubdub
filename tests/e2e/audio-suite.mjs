@@ -35,6 +35,8 @@ for (const mod of PACKS) {
     out.title = pack.title
     out.importSec = ((performance.now() - t0) / 1000).toFixed(1)
     await S().openPack(pack.id, 0, false)
+    // mixer mechanics are tested with voice priority off (voice-priority.mjs covers the automatic levelling)
+    S().updateProject({ voiceLevel: 'off', backing: { ...S().project.backing, duckDb: 0 } }, { history: false })
     const P = () => S().project
     // ---- 1 structure
     const bad = pack.lines.filter((l) => !isFinite(l.start) || !(l.duration > 0))
@@ -189,7 +191,8 @@ for (const mod of PACKS) {
       // half-way keyframe: 1 -> 0 ramp, second half must be much quieter than first
       const mid = len / 2
       const ramp = await solo({ envelope: [{ t: base.trimIn + 0, v: 1 }, { t: base.trimIn + mid, v: 1 }, { t: base.trimIn + mid + 0.01, v: 0 }] })
-      const m = Math.round((L.start + mid + 0.05) * sr)
+      // where the keyframe actually lands in the scene: clip start (line.start + offset + trimIn) + mid
+      const m = Math.round((L.start + base.offset + base.trimIn + mid + 0.05) * sr)
       const second = rms(ramp, m, z) / (rms(ref, m, z) + 1e-9)
       check('keyframes: change lands at the right time', second < 0.02 && rms(ramp, a, m - 4800) > rms(ref, a, m - 4800) * 0.95, `after keyframe ${(20 * Math.log10(second + 1e-9)).toFixed(1)} dB`)
       const fi = await solo({ fadeIn: 0.3 })
@@ -279,7 +282,8 @@ for (const mod of PACKS) {
       mic['src'].disconnect()
       engine['out']().connect(mic['gain'])
       S().updateProject({ backing: { ...P().backing, muted: true } }, { history: false })
-      const comp = ((ctx.outputLatency || 0) + (ctx.baseLatency || 0) + mic.inputLatency) * 1000
+      // the loopback taps the mix before the master limiter, so cancel the limiter delay too
+      const comp = ((ctx.outputLatency || 0) + (ctx.baseLatency || 0) + (await M.limiterDelay(ctx.sampleRate)) + mic.inputLatency) * 1000
       const r = await engine.record(pack, P(), S().takes, L, { preroll: 1.5, postroll: 0.5, beeps: false, guideInEar: true, latencyMs: -comp, quietOthers: false, removeBleed: false })
       engine['out']().disconnect(mic['gain'])
       S().updateProject({ backing: { ...P().backing, muted: false } }, { history: false })

@@ -69,7 +69,11 @@ check('record: take placed with its head handle', took && took.edit.offset < 0 &
 await page.screenshot({ path: 'test-output/flow-studio.png' })
 
 // timeline opens and renders
-await page.getByRole('button', { name: /Pro timeline/ }).click()
+// the timeline lives behind the "Pro tools" switch (Simple mode is the default)
+await page.keyboard.press('Escape')
+await page.getByRole('button', { name: /Pro tools/ }).click()
+await page.waitForTimeout(300)
+await page.getByRole('button', { name: /^Timeline$/ }).click()
 await page.waitForTimeout(600)
 check('timeline: opens', await page.locator('text=Duck music under voices').isVisible())
 

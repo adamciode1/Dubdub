@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Ear, Mic, Play, Square, Clapperboard, SlidersHorizontal, ListMusic, PanelBottomOpen, PanelBottomClose, Upload, Keyboard, Users, Flag } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Ear, Mic, Play, Square, Clapperboard, SlidersHorizontal, ListMusic, PanelBottomOpen, PanelBottomClose, Upload, Keyboard, Users, Flag, Wand2 } from 'lucide-react'
 import { useStore, currentLine } from '../store'
 import { engine } from '../lib/engine'
 import { mic } from '../lib/recorder'
@@ -14,6 +14,7 @@ import Monitor from '../components/studio/Monitor'
 import WaveCompare from '../components/studio/WaveCompare'
 import TakesPanel from '../components/studio/TakesPanel'
 import SettingsPanel from '../components/studio/SettingsPanel'
+import VoicePanel from '../components/studio/VoicePanel'
 import Timeline from '../components/studio/Timeline'
 import WatchDialog from '../components/studio/WatchDialog'
 import { Button, Empty, Kbd, Modal, Progress } from '../components/ui'
@@ -53,6 +54,7 @@ const SHORTCUTS: [string, string][] = [
   ['P', 'Play your take in context'],
   ['← →  or  J K', 'Previous / next line'],
   [', .', 'Nudge take 10 ms earlier / later (Shift: 1 ms)'],
+  ['Enter', 'Keep this take and go to the next line'],
   ['W', 'Watch the whole dub'],
   ['E', 'Toggle Pro timeline'],
   ['Ctrl+Z / Ctrl+Shift+Z', 'Undo / redo edits'],
@@ -82,7 +84,13 @@ function StudioInner() {
   const go = useStore((s) => s.go)
   const partyStatus = useParty((s) => s.status)
   const meFinished = useParty((s) => !!s.players.find((p) => p.id === s.meId)?.finished)
-  const [tab, setTab] = useState<'takes' | 'settings'>('takes')
+  const [tab, setTab] = useState<'takes' | 'voice' | 'settings'>('takes')
+  const studioMode = useStore((s) => s.settings.studioMode)
+  const simple = studioMode !== 'pro'
+  const setSettings = useStore((s) => s.setSettings)
+  const [micOpen, setMicOpen] = useState(false)
+  // after a take: it plays back, then the player decides (the loop the reference sites use)
+  const [review, setReview] = useState<{ lineId: string; movedMs: number } | null>(null)
   const [watch, setWatch] = useState(false)
   const [keys, setKeys] = useState(false)
   const sessionRef = useRef<HTMLInputElement>(null)
@@ -144,6 +152,8 @@ function StudioInner() {
     } catch (e) {
       return notify(`Microphone unavailable: ${(e as Error).message}`, 'error')
     }
+    let lastMoved = 0
+    setReview(null)
     for (;;) {
       const st = useStore.getState()
       const r = await engine.record(st.pack!, st.project, st.takes, ln, {
@@ -169,14 +179,41 @@ function StudioInner() {
         notify(`Your mic heard the scene (speakers?). Removed ${Math.round(r.bleed.reductionDb)} dB of it. Headphones give the cleanest takes.`)
       }
       await addTake(take, false)
+      lastMoved = Math.round(((edit.offset ?? -r.head) + r.head) * 1000)
       const charVoice = st.project?.characterVoices?.[ln.characters[0] ?? 'Other']
       updateLine(ln.id, st.project?.lines[ln.id]?.voice || !charVoice ? edit : { ...edit, voice: charVoice })
       window.dispatchEvent(new CustomEvent<Take>('dubdub:take', { detail: take }))
       if (!st.settings.loopRecord || r.samples.length / r.sampleRate < ln.duration + st.settings.postroll - 0.2) break
     }
     const st = useStore.getState()
-    if (st.settings.autoAdvance && !st.settings.loopRecord && st.project?.lines[ln.id]?.activeTakeId) nextLine(1, true)
+    if (!st.project?.lines[ln.id]?.activeTakeId || st.settings.loopRecord) return
+    if (st.settings.autoplayTake) {
+      setReview({ lineId: ln.id, movedMs: lastMoved })
+      await engine.play(st.pack!, st.project, st.takes, { from: Math.max(0, ln.start - 1), to: ln.start + ln.duration + 0.6, useTakes: true })
+    }
+    const after = useStore.getState()
+    if (after.settings.studioMode === 'pro' && after.settings.autoAdvance && currentLine(after)?.id === ln.id) {
+      setReview(null)
+      nextLine(1, true)
+    } else if (!after.settings.autoplayTake) setReview({ lineId: ln.id, movedMs: lastMoved })
   }, [addTake, updateLine, notify, nextLine])
+
+  const keepNext = useCallback(() => {
+    engine.stop()
+    setReview(null)
+    const s = useStore.getState()
+    const left = s.pack!.lines.filter(
+      (l) => (!s.partyLines || s.partyLines.has(l.id)) && (!s.characterFilter || l.characters.includes(s.characterFilter)) && !s.project?.lines[l.id]?.activeTakeId,
+    )
+    if (!left.length) {
+      notify('Every line is recorded. Watch your dub!', 'ok')
+      setWatch(true)
+    } else nextLine(1, true)
+  }, [nextLine, notify])
+
+  useEffect(() => {
+    if (review && review.lineId !== line.id) setReview(null)
+  }, [line.id, review])
 
   const hearOriginal = useCallback(() => {
     if (engine.playing) return engine.stop()
@@ -249,6 +286,10 @@ function StudioInner() {
         case 'w':
           setWatch(true)
           break
+        case 'enter':
+          e.preventDefault()
+          keepNext()
+          break
         case 'e':
           s.setEditorOpen(!s.editorOpen)
           break
@@ -262,7 +303,7 @@ function StudioInner() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [record, hearOriginal, playTake, playScene, nextLine, watch])
+  }, [record, hearOriginal, playTake, playScene, nextLine, watch, keepNext])
 
   const recording = engine.recording
   const myIdx = myLines.findIndex((l) => l.id === line.id)
@@ -320,9 +361,28 @@ function StudioInner() {
             }
           }}
         />
-        <Button size="sm" variant={editorOpen ? 'soft' : 'outline'} onClick={() => setEditorOpen(!editorOpen)}>
-          {editorOpen ? <PanelBottomClose size={15} /> : <PanelBottomOpen size={15} />} Pro timeline
-        </Button>
+        {simple ? (
+          <Button size="sm" variant="ghost" onClick={() => setMicOpen(true)} title="Microphone and recording settings">
+            <SlidersHorizontal size={15} /> Mic
+          </Button>
+        ) : (
+          <Button size="sm" variant={editorOpen ? 'soft' : 'outline'} onClick={() => setEditorOpen(!editorOpen)}>
+            {editorOpen ? <PanelBottomClose size={15} /> : <PanelBottomOpen size={15} />} Timeline
+          </Button>
+        )}
+        <button
+          onClick={() => {
+            setSettings({ studioMode: simple ? 'pro' : 'simple' })
+            if (!simple) setEditorOpen(false)
+          }}
+          className="flex h-8 items-center gap-2 rounded-xl border border-ink-600 px-3 text-sm text-ink-200 hover:bg-ink-700/60"
+          title="Pro tools: waveforms, takes, clip editing, timeline"
+        >
+          <span className={`relative h-4 w-7 rounded-full transition ${simple ? 'bg-ink-600' : 'bg-amber'}`}>
+            <span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition ${simple ? 'left-0.5' : 'left-[14px]'}`} />
+          </span>
+          Pro tools
+        </button>
         <Button size="sm" variant="primary" onClick={() => setWatch(true)} disabled={!recordedCount}>
           <Play size={15} /> Watch dub
         </Button>
@@ -334,7 +394,7 @@ function StudioInner() {
         </aside>
 
         <section className="order-1 flex min-w-0 flex-col gap-3 lg:order-2">
-          <Monitor line={line} />
+          <Monitor line={line} showRhythmo={simple ? false : undefined} />
           <div className="panel flex flex-wrap items-center gap-2 p-2.5">
             <div className="mr-auto min-w-0 pl-1">
               <p className="text-[11px] text-ink-400">
@@ -361,33 +421,72 @@ function StudioInner() {
               <ChevronRight size={18} />
             </Button>
           </div>
-          <WaveCompare line={line} take={activeTake} />
+          {review && review.lineId === line.id && activeTake && !recording && (
+            <div className="panel fade-in flex flex-wrap items-center gap-3 border-take/40 p-3">
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold">{engine.playing ? 'Playing your take…' : 'How was that?'}</p>
+                <p className="text-xs text-ink-400">
+                  {Math.abs(review.movedMs) >= 30
+                    ? `Lined up automatically: moved ${Math.abs(review.movedMs)} ms ${review.movedMs < 0 ? 'earlier' : 'later'} to match the picture.`
+                    : 'Right on time.'}{' '}
+                  Your voice is levelled above the music automatically.
+                </p>
+              </div>
+              <Button size="sm" onClick={playTake} title="Hear it again (P)">
+                {engine.playing ? <Square size={14} /> : <Play size={14} />} Again
+              </Button>
+              <Button size="sm" variant="outline" onClick={record} title="Retake (R)">
+                <Mic size={14} /> Retake
+              </Button>
+              <Button size="sm" variant="primary" onClick={keepNext} title="Keep and go to the next line (Enter)">
+                Keep & next <ChevronRight size={14} />
+              </Button>
+            </div>
+          )}
+          {!simple && <WaveCompare line={line} take={activeTake} />}
         </section>
 
         <aside className="panel order-2 flex min-h-0 flex-col overflow-hidden lg:order-3 lg:max-h-[calc(100vh-120px)]">
-          <div className="flex border-b border-ink-700">
-            {(
-              [
-                ['takes', 'Takes & clip', <ListMusic size={14} key="a" />],
-                ['settings', 'Mic & record', <SlidersHorizontal size={14} key="b" />],
-              ] as const
-            ).map(([id, label, ic]) => (
-              <button key={id} onClick={() => setTab(id)} className={`flex flex-1 items-center justify-center gap-1.5 py-2.5 text-sm ${tab === id ? 'border-b-2 border-amber text-ink-100' : 'text-ink-400'}`}>
-                {ic} {label}
-              </button>
-            ))}
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">{tab === 'takes' ? <TakesPanel line={line} /> : <SettingsPanel />}</div>
+          {simple ? (
+            <>
+              <div className="flex items-center gap-2 border-b border-ink-700 px-4 py-2.5 text-sm font-semibold">
+                <Wand2 size={14} className="text-amber" /> Character voices
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                <VoicePanel line={line} />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex border-b border-ink-700">
+                {(
+                  [
+                    ['takes', 'Takes', <ListMusic size={14} key="a" />],
+                    ['voice', 'Voice', <Wand2 size={14} key="v" />],
+                    ['settings', 'Mic', <SlidersHorizontal size={14} key="b" />],
+                  ] as const
+                ).map(([id, label, ic]) => (
+                  <button key={id} onClick={() => setTab(id)} className={`flex flex-1 items-center justify-center gap-1.5 py-2.5 text-sm ${tab === id ? 'border-b-2 border-amber text-ink-100' : 'text-ink-400'}`}>
+                    {ic} {label}
+                  </button>
+                ))}
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto p-4">{tab === 'takes' ? <TakesPanel line={line} /> : tab === 'voice' ? <VoicePanel line={line} /> : <SettingsPanel />}</div>
+            </>
+          )}
         </aside>
       </div>
 
-      {editorOpen && (
+      {editorOpen && !simple && (
         <div className="px-4 pb-4">
           <Timeline />
         </div>
       )}
 
       <WatchDialog open={watch} onClose={() => setWatch(false)} />
+      <Modal open={micOpen} onClose={() => setMicOpen(false)} title="Microphone & recording">
+        <SettingsPanel />
+      </Modal>
       <Modal open={keys} onClose={() => setKeys(false)} title="Keyboard shortcuts">
         <div className="flex flex-col gap-2">
           {SHORTCUTS.map(([k, d]) => (

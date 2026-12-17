@@ -112,7 +112,7 @@ function Rhythmo({ lines, words, time, activeId }: { lines: PackLine[]; words: M
   return <canvas ref={ref} className="h-12 w-full" />
 }
 
-export default function Monitor({ line }: { line: PackLine }) {
+export default function Monitor({ line, showRhythmo }: { line: PackLine; showRhythmo?: boolean }) {
   const pack = useStore((s) => s.pack)!
   const settings = useStore((s) => s.settings)
   const videoUrl = useBlobUrl(pack.videoKey)
@@ -179,7 +179,7 @@ export default function Monitor({ line }: { line: PackLine }) {
           </div>
         )}
       </div>
-      {settings.rhythmo && (
+      {(showRhythmo ?? settings.rhythmo) && (
         <div className="border-t border-ink-700 bg-ink-950">
           <Rhythmo lines={pack.lines} words={words} time={time} activeId={line.id} />
         </div>

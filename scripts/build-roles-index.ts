@@ -41,7 +41,7 @@ export interface IndexItem {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 /** fetch with a hard timeout: a stalled CDN connection must never hang the indexer */
-const tfetch: typeof fetch = (u, i) => fetch(u, { ...i, signal: AbortSignal.timeout(30_000) })
+const tfetch: typeof fetch = (u, i) => fetch(u, { ...i, signal: AbortSignal.timeout(Number(process.env.REQ_TIMEOUT || 30_000)) })
 const withTimeout = <T,>(p: Promise<T>, ms: number) =>
   Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error('scan timeout')), ms))])
 async function json<T>(url: string): Promise<T> {

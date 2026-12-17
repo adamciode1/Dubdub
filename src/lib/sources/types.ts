@@ -12,6 +12,9 @@ export interface CatalogItem {
   nsfw?: boolean
   url?: string
   lang?: string
+  /** Number of roles (distinct characters) in the pack, when known. */
+  roles?: number
+  characters?: string[]
   /** For mirrors: where the real files live. */
   resolveTo?: { source: string; id: string }
 }
@@ -33,6 +36,8 @@ export interface CatalogDetail extends CatalogItem {
 }
 
 export interface CatalogQuery {
+  /** Role-count bucket: '1' | '2' | '3' | '4' | '4+' (more than 4). */
+  roles?: '1' | '2' | '3' | '4' | '4+'
   query?: string
   category?: string
   sort?: string

@@ -106,11 +106,17 @@ for (const mod of PACKS) {
       }
       return { label, rows, peak }
     }
+    // timing: auto mode must not move takes (all-pass voice chain, no lookahead)
+    S().updateProject({ voiceLevel: 'off' }, { history: false })
+    const offMix = toBuf(await M.renderMix(pack, P(), S().takes))
+    S().updateProject({ voiceLevel: 'auto' }, { history: false })
+    const autoMix = toBuf(await M.renderMix(pack, P(), S().takes))
+    const syncLagMs = Math.round(A.bestLag(offMix, autoMix, 0.2, 0.001).lag * 1000)
     const before = await measure('before', 'off')
     const after = await measure('after', 'auto')
     const offset = await measure('after -6 dB offset', 'auto', -6)
     S().updateProject({ voiceLevel: 'auto' }, { history: false })
-    return { title: pack.title, before, after, offset }
+    return { title: pack.title, before, after, offset, syncLagMs }
   }, mod)
   if (r.error || r.skip) {
     console.log(`\n### ${mod}: ${r.error || r.title + ' — ' + r.skip}`)
@@ -134,7 +140,8 @@ for (const mod of PACKS) {
   console.log(`  after:  voice over music  min ${sa.min.toFixed(1)}  p10 ${sa.p10.toFixed(1)}  median ${sa.med.toFixed(1)} dB   lines under +10 dB: ${sa.below}/${sa.n}   peak ${sa.peak.toFixed(3)}`)
   const offOk = Math.abs(sa.voice - so.voice - 6) < 1.5
   console.log(`  user -6 dB offset respected: ${(sa.voice - so.voice).toFixed(1)} dB quieter`)
-  const ok = sa.below === 0 && sa.peak <= 1.0001 && offOk && sa.worseThanOrig === 0
+  console.log(`  voice priority adds no delay: ${r.syncLagMs} ms`)
+  const ok = sa.below === 0 && sa.peak <= 1.0001 && offOk && sa.worseThanOrig === 0 && Math.abs(r.syncLagMs) <= 1
   allOk &&= ok
   console.log(`  ${ok ? 'PASS' : 'FAIL'}`)
 }

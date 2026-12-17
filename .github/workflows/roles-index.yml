@@ -1,0 +1,30 @@
+# Keeps public/roles-index.json (role counts for every GameBanana dub pack) up to date.
+# Incremental: only packs added or changed since the last run are scanned. Runs from the default branch.
+name: Refresh roles index
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: roles-index
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsx scripts/build-roles-index.ts
+        env:
+          CONCURRENCY: '32'
+      - name: Commit the refreshed index
+        run: |
+          git config user.name "dubdub-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/roles-index.json
+          if git diff --cached --quiet; then echo "no changes"; else git commit -m "Refresh roles index [skip ci]" && git push; fi

@@ -6,7 +6,7 @@ import { beep, bufferFor, getCtx } from './audio'
 import { backingVoices } from './backingVoice'
 import { cancelBleed, type BleedReport } from './bleed'
 import { frameDb, rms, toDb } from './dsp'
-import { masterChain, planClips, scheduleMix, type MixOptions } from './mixer'
+import { limiterDelay, masterChain, planClips, scheduleMix, type MixOptions } from './mixer'
 import { mic } from './recorder'
 import type { Pack, PackLine, Project, Take } from './types'
 import { dbToGain } from './util'
@@ -64,6 +64,7 @@ class Engine {
   private endResolve: (() => void) | null = null
   private videoOffset = 0 // scene time → video time (videos always start at 0 here)
   masterDb = 0
+  private limDelay = 0
 
   subscribe(l: Listener) {
     this.listeners.add(l)
@@ -175,6 +176,7 @@ class Engine {
     const ctx = getCtx()
     await ctx.resume()
     await this.preload(pack, project, takes, opts)
+    this.limDelay = await limiterDelay(ctx.sampleRate) // cached after the first call
     await this.seekVideo(opts.from)
     if (my !== this.token) return
     const out = this.out()
@@ -192,7 +194,8 @@ class Engine {
     this.playing = true
     this.emit()
     const v = this.video
-    const lat = (ctx.outputLatency || 0) + (ctx.baseLatency || 0)
+    // audio reaches the ear after the output latency plus the master limiter's lookahead
+    const lat = (ctx.outputLatency || 0) + (ctx.baseLatency || 0) + this.limDelay
     setTimeout(() => {
       if (my === this.token && v) v.play().catch(() => {})
     }, Math.max(0, (t0 - ctx.currentTime + lat) * 1000))
@@ -276,7 +279,7 @@ class Engine {
     })
     if (began) {
       const sr = ctx.sampleRate
-      const comp = (ctx.outputLatency || 0) + (ctx.baseLatency || 0) + mic.inputLatency + cfg.latencyMs / 1000
+      const comp = (ctx.outputLatency || 0) + (ctx.baseLatency || 0) + this.limDelay + mic.inputLatency + cfg.latencyMs / 1000
       const endCtx = Math.min(ctx.currentTime, lineCtx + (to - line.start))
       // keep capturing for the latency window so the end of the take isn't cut off
       if (comp > 0) await new Promise((r) => setTimeout(r, comp * 1000 + 60))

@@ -1,4 +1,5 @@
 import { gamebanana, gbJson } from './gamebanana'
+import { inBucket, rolesOfMods } from './roles'
 import type { CatalogItem, CatalogPage, CatalogQuery, PackSourceAdapter } from './types'
 
 interface MirrorEntry {
@@ -43,6 +44,10 @@ export const curated: PackSourceAdapter = {
   },
   async search(q: CatalogQuery): Promise<CatalogPage> {
     let items = await loadMirror()
+    if (q.roles) {
+      const roles = await rolesOfMods(items.map((i) => i.gbId))
+      items = items.filter((i) => roles.has(i.gbId) && inBucket(roles.get(i.gbId)!, q.roles!))
+    }
     if (q.category) items = items.filter((i) => i.tags.includes(q.category!))
     if (q.query?.trim()) {
       const words = q.query.toLowerCase().split(/\s+/)

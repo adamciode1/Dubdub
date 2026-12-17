@@ -19,6 +19,9 @@ export interface Settings {
   autoAdvance: boolean
   autoTrim: boolean
   autoAlign: boolean
+  studioMode: 'simple' | 'pro'
+  autoplayTake: boolean
+  settingsVersion: number
   matchLevel: boolean
   showNsfw: boolean
   rhythmo: boolean
@@ -40,6 +43,9 @@ const defaultSettings: Settings = {
   autoAdvance: true,
   autoTrim: true,
   autoAlign: true,
+  studioMode: 'simple',
+  autoplayTake: true,
+  settingsVersion: 2,
   matchLevel: true,
   showNsfw: false,
   rhythmo: true,
@@ -53,7 +59,16 @@ const defaultSettings: Settings = {
 const loadSettings = (): Settings => {
   try {
     const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}')
-    return { ...defaultSettings, ...s, mic: { ...defaultMic, ...(s.mic ?? {}) } }
+    const merged = { ...defaultSettings, ...s, mic: { ...defaultMic, ...(s.mic ?? {}) } }
+    if ((s.settingsVersion ?? 1) < 2) {
+      // v2: auto-align is the biggest sync win (median error 270 ms -> 0 ms), so it's on for everyone;
+      // the simple studio becomes the default view.
+      merged.autoAlign = true
+      merged.studioMode = 'simple'
+      merged.autoplayTake = true
+      merged.settingsVersion = 2
+    }
+    return merged
   } catch {
     return defaultSettings
   }

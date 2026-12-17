@@ -53,13 +53,35 @@ try {
   check('R starts a record pass (pre-roll)', true)
   await p.waitForFunction(() => /Retake|Record/.test(document.querySelector('button[title="Record (R)"]')?.textContent ?? '') && !/Stop|Get ready/.test(document.querySelector('button[title="Record (R)"]')?.textContent ?? ''), null, { timeout: 30000 })
   await p.waitForTimeout(800)
-  // auto-advance moved us on; go back to line 1
-  const adv = await lineLabel()
-  check('auto-advance to next unrecorded line', /Line 2 of/.test(adv), adv)
-  await p.locator('aside button').filter({ has: p.locator('svg.lucide-circle-check-big, svg.lucide-check-circle-2, svg.lucide-circle-check') }).first().click().catch(async () => {
-    await p.keyboard.press('ArrowLeft')
-  })
+  // Simple mode (default): the take plays back, then Keep & next / Retake
+  await p.waitForSelector('text=/Playing your take|How was that\\?/', { timeout: 8000 })
+  check('simple: take plays back right after recording', true)
+  const why = await p.locator('text=/Lined up automatically|Right on time/').first().textContent()
+  check('simple: tells you what auto-align did', !!why, why.slice(0, 70))
+  check('simple: pro panels hidden', (await p.locator('text=Drag to slip').count()) === 0 && (await p.locator('button:has-text("Timeline")').count()) === 0)
+  await p.keyboard.press('Enter')
   await p.waitForTimeout(400)
+  const adv = await lineLabel()
+  check('Enter keeps the take and moves to the next line', /Line 2 of/.test(adv), adv)
+  await p.keyboard.press('ArrowLeft')
+  await p.waitForTimeout(300)
+  // character voices
+  await p.locator('button:has-text("Woman")').first().click()
+  await p.waitForTimeout(200)
+  check('voice: preset can be picked', (await p.locator('button.border-amber:has-text("Woman")').count()) > 0)
+  const hearBtn = p.locator('button:has-text("as woman")').first()
+  check('voice: Hear button offered for a recorded character', (await hearBtn.count()) > 0 && !(await hearBtn.isDisabled()))
+  const tcA = await p.locator('div.tc.absolute').first().textContent()
+  await hearBtn.click()
+  await p.waitForTimeout(2500)
+  const tcB = await p.locator('div.tc.absolute').first().textContent()
+  check('voice: Hear plays the take in that voice', tcA !== tcB, `${tcA} → ${tcB}`)
+  await p.keyboard.press('Escape')
+  await p.locator('button:has-text("My voice")').first().click()
+  // switch to Pro tools for the rest
+  await p.click('button:has-text("Pro tools")')
+  await p.waitForTimeout(400)
+  check('pro tools switch shows the advanced panels', (await p.locator('button:has-text("Timeline")').count()) > 0)
   check('take listed for line', (await p.locator('text=Take 1').count()) > 0)
   check('match score shown', (await p.locator('text=/Match \\d+%/').count()) > 0, await p.locator('text=/Match \\d+%/').first().textContent().catch(() => ''))
 
@@ -84,11 +106,9 @@ try {
   check('redo re-applies', (await offsetMs()) === o0 + 10)
   await p.keyboard.press('Control+z')
 
-  // gain slider + match loudness button
-  await p.click('text=Match original loudness')
-  await p.waitForTimeout(500)
-  const vol = await p.locator('label:has(span:text-is("Volume")) span.tc').first().textContent()
-  check('match loudness sets a volume', /dB/.test(vol), vol)
+  // automatic voice level: volume slider is an offset, "Back to auto level" resets it
+  check('auto level: volume is an offset', (await p.locator('text=Volume (vs auto level)').count()) > 0)
+  check('auto level: reset disabled at 0 dB', await p.locator('button:has-text("Back to auto level")').isDisabled())
 
   // FX select
   await p.selectOption('select:near(:text("Voice FX"))', 'radio')

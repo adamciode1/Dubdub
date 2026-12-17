@@ -116,7 +116,7 @@ export function planVoiceLevels(
   return out
 }
 
-/** Dialogue chain for recorded takes: rumble cut, gentle presence, peak-taming compressor. */
+/** Dialogue chain for recorded takes: rumble cut, gentle presence, zero-latency soft clip. All zero added delay. */
 export function voiceBus(ctx: BaseAudioContext, dest: AudioNode) {
   const hp = ctx.createBiquadFilter()
   hp.type = 'highpass'
@@ -127,13 +127,8 @@ export function voiceBus(ctx: BaseAudioContext, dest: AudioNode) {
   pres.frequency.value = 3200
   pres.Q.value = 0.8
   pres.gain.value = 2.5
-  // takes arrive already levelled; the compressor only rounds off shouts above the speech level
-  const comp = ctx.createDynamicsCompressor()
-  comp.threshold.value = -10
-  comp.knee.value = 4
-  comp.ratio.value = 3
-  comp.attack.value = 0.003
-  comp.release.value = 0.12
+  // No DynamicsCompressor here: Chrome's has a fixed ~6 ms lookahead delay, which would put takes
+  // behind the picture. Levels are set by planVoiceLevels; the zero-latency soft clip catches peaks.
   // instant soft clip for transients the compressor is too slow for (plosives, mic bumps):
   // linear up to -6 dBFS, rounds off towards -1 dBFS, so a click can't force the whole mix down
   const clip = ctx.createWaveShaper()
@@ -148,11 +143,11 @@ export function voiceBus(ctx: BaseAudioContext, dest: AudioNode) {
     curve[i] = Math.sign(x) * y
   }
   clip.curve = curve
-  clip.oversample = '4x'
+  clip.oversample = 'none' // 2x/4x oversampling adds ~192 samples of latency in Chrome; clipping is rare and brief here
   const pre = ctx.createGain()
   pre.gain.value = 0.5 // map ±2 into the shaper's ±1 input range
   const post = ctx.createGain()
   post.gain.value = 1
-  hp.connect(pres).connect(comp).connect(pre).connect(clip).connect(post).connect(dest)
+  hp.connect(pres).connect(pre).connect(clip).connect(post).connect(dest)
   return hp
 }
