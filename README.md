@@ -26,6 +26,10 @@ A browser dubbing game: pick a movie/TV/meme scene, record every line in your ow
 
 Pack format: `_pack_info.ini`, `dub_video.ogv`, `_backing_track.ogg`, and per line `NN_name.ini` (`caption`, `dub_timestamps`, `dub_characters`, `image`) + `NN_name.ogg`.
 
+## Handoff & tests
+
+See `HANDOFF.md` (architecture, invariants, test results, backlog) and `tests/` (Playwright audio/UI/multiplayer suites, pack audit).
+
 ## Develop
 
 ```bash
