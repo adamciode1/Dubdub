@@ -1,0 +1,176 @@
+/**
+ * Builds public/roles-index.json: every GameBanana "Dub Mode" pack with its role count.
+ * Incremental: packs whose _tsDateModified didn't change are reused from the previous index.
+ *
+ *   npx tsx scripts/build-roles-index.ts            # incremental
+ *   FULL=1 npx tsx scripts/build-roles-index.ts     # rescan everything
+ *   CONCURRENCY=16 LIMIT=200 npx tsx ...             # tuning / quick test
+ *
+ * Behind an HTTP proxy run with NODE_USE_ENV_PROXY=1.
+ */
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { rolesOfZip } from '../src/lib/packRoles'
+
+const API = 'https://gamebanana.com/apiv11'
+const CAT = 44064
+const OUT = process.env.OUT || 'public/roles-index.json'
+const UA = 'DubDub-indexer/1.0 (+https://github.com/adamciode1/Dubdub)'
+const CONC = Number(process.env.CONCURRENCY || 12)
+const LIMIT = Number(process.env.LIMIT || 0)
+const LISTING_CONC = 6
+
+export interface IndexItem {
+  i: number // mod id
+  n: string // name
+  s: number // subcategory id
+  a: number // added (unix s)
+  m: number // modified (unix s)
+  v: number // views
+  x: 0 | 1 // mature content
+  t: string // thumbnail url
+  au: string // submitter
+  f?: number // first zip file id
+  z?: number // zip size
+  ln?: number // dub lines (0 = not a dub pack)
+  r?: number // roles
+  c?: string[] // character names
+  d?: number // downloads
+  l?: number // likes
+  e?: string // error (scan failed, will be retried)
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** fetch with a hard timeout: a stalled CDN connection must never hang the indexer */
+const tfetch: typeof fetch = (u, i) => fetch(u, { ...i, signal: AbortSignal.timeout(30_000) })
+const withTimeout = <T,>(p: Promise<T>, ms: number) =>
+  Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error('scan timeout')), ms))])
+async function json<T>(url: string): Promise<T> {
+  for (let k = 0; ; k++) {
+    try {
+      const r = await tfetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' } })
+      if (!r.ok) throw new Error(`${r.status} ${url}`)
+      return (await r.json()) as T
+    } catch (e) {
+      if (k >= 4) throw e
+      await sleep(1000 * (k + 1))
+    }
+  }
+}
+
+interface Rec {
+  _idRow: number
+  _sName: string
+  _tsDateAdded: number
+  _tsDateModified: number
+  _nViewCount?: number
+  _sInitialVisibility?: string
+  _aSubCategory?: { _sProfileUrl?: string }
+  _aSubmitter?: { _sName?: string }
+  _aPreviewMedia?: { _aImages?: { _sBaseUrl: string; _sFile: string; _sFile530?: string }[] }
+}
+
+async function listAll(): Promise<Rec[]> {
+  const cacheFile = process.env.LIST_CACHE
+  if (cacheFile && existsSync(cacheFile)) {
+    const c = JSON.parse(readFileSync(cacheFile, 'utf8')) as { at: number; recs: Rec[] }
+    if (Date.now() - c.at < 6 * 3600_000) {
+      console.error(`using cached listing (${c.recs.length} packs)`)
+      return c.recs
+    }
+  }
+  const recs = await listPages()
+  if (cacheFile) writeFileSync(cacheFile, JSON.stringify({ at: Date.now(), recs }))
+  return recs
+}
+
+async function listPages(): Promise<Rec[]> {
+  const all = new Map<number, Rec>()
+  type Page = { _aMetadata: { _nRecordCount: number; _bIsComplete: boolean }; _aRecords: Rec[] }
+  const url = (page: number) => `${API}/Mod/Index?_nPerpage=50&_nPage=${page}&_aFilters%5BGeneric_Category%5D=${CAT}&_sSort=Generic_Newest`
+  const first = await json<Page>(url(1))
+  for (const r of first._aRecords) all.set(r._idRow, r)
+  const pages = LIMIT ? Math.ceil(LIMIT / 50) : Math.ceil(first._aMetadata._nRecordCount / 50)
+  let nextPage = 2
+  await Promise.all(
+    Array.from({ length: LISTING_CONC }, async () => {
+      while (nextPage <= pages) {
+        const d = await json<Page>(url(nextPage++))
+        for (const r of d._aRecords) all.set(r._idRow, r)
+        process.stderr.write(`\rlisting ${all.size}/${first._aMetadata._nRecordCount}`)
+      }
+    }),
+  )
+  process.stderr.write('\n')
+  return [...all.values()]
+}
+
+async function scan(r: Rec): Promise<IndexItem> {
+  const img = r._aPreviewMedia?._aImages?.[0]
+  const base: IndexItem = {
+    i: r._idRow,
+    n: r._sName,
+    s: Number(r._aSubCategory?._sProfileUrl?.match(/cats\/(\d+)/)?.[1] ?? CAT),
+    a: r._tsDateAdded,
+    m: r._tsDateModified,
+    v: r._nViewCount ?? 0,
+    x: r._sInitialVisibility === 'warn' || r._sInitialVisibility === 'hide' ? 1 : 0,
+    t: img ? `${img._sBaseUrl}/${img._sFile530 ?? img._sFile}` : '',
+    au: r._aSubmitter?._sName ?? '',
+  }
+  try {
+    const d = await json<{ _aFiles?: { _idRow: number; _sFile: string; _nFilesize: number }[]; _nDownloadCount?: number; _nLikeCount?: number }>(
+      `${API}/Mod/${r._idRow}?_csvProperties=_aFiles,_nDownloadCount,_nLikeCount`,
+    )
+    base.d = d._nDownloadCount ?? 0
+    base.l = d._nLikeCount ?? 0
+    const zip = (d._aFiles ?? []).find((f) => /\.zip$/i.test(f._sFile))
+    if (!zip) return { ...base, ln: 0, r: 0, c: [] }
+    base.f = zip._idRow
+    base.z = zip._nFilesize
+    const head = await tfetch(`https://gamebanana.com/dl/${zip._idRow}`, { method: 'HEAD', redirect: 'follow', headers: { 'User-Agent': UA } })
+    const size = Number(head.headers.get("content-length")) || zip._nFilesize
+    const pr = await withTimeout(rolesOfZip(tfetch, head.url, size, UA), 120_000)
+    return { ...base, ln: pr.lines, r: pr.roles, c: pr.chars }
+  } catch (e) {
+    return { ...base, e: String((e as Error).message ?? e).slice(0, 120) }
+  }
+}
+
+async function main() {
+  const prev = new Map<number, IndexItem>()
+  if (existsSync(OUT) && !process.env.FULL)
+    for (const it of (JSON.parse(readFileSync(OUT, 'utf8')) as { items: IndexItem[] }).items) prev.set(it.i, it)
+  const recs = await listAll()
+  const todo = recs.filter((r) => {
+    const p = prev.get(r._idRow)
+    return !p || p.e || p.m !== r._tsDateModified || p.r === undefined
+  })
+  console.error(`${recs.length} packs listed, ${todo.length} to scan, ${recs.length - todo.length} reused`)
+  const done = new Map<number, IndexItem>()
+  let n = 0
+  const save = () => {
+    const items = recs.map((r) => done.get(r._idRow) ?? prev.get(r._idRow)).filter(Boolean) as IndexItem[]
+    writeFileSync(OUT, JSON.stringify({ builtAt: Math.floor(Date.now() / 1000), category: CAT, count: items.length, items }))
+  }
+  let next = 0
+  await Promise.all(
+    Array.from({ length: CONC }, async () => {
+      while (next < todo.length) {
+        const r = todo[next++]
+        const it = await scan(r)
+        // keep previous good data for transient failures
+        done.set(r._idRow, it.e && prev.get(r._idRow) && !prev.get(r._idRow)!.e ? { ...prev.get(r._idRow)!, m: -1 } : it)
+        if (++n % 25 === 0) {
+          process.stderr.write(`\rscanned ${n}/${todo.length}`)
+          if (n % 500 === 0) save()
+        }
+      }
+    }),
+  )
+  save()
+  const items = (JSON.parse(readFileSync(OUT, 'utf8')) as { items: IndexItem[] }).items
+  const errs = items.filter((x) => x.e)
+  console.error(`\nwrote ${OUT}: ${items.length} packs, ${items.filter((x) => (x.ln ?? 0) > 0).length} dub packs, ${errs.length} errors`)
+  if (errs.length) console.error(errs.slice(0, 10).map((x) => `${x.i}: ${x.e}`).join('\n'))
+}
+main()

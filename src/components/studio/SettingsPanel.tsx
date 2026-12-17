@@ -27,6 +27,8 @@ function LevelMeter() {
 
 export default function SettingsPanel() {
   const s = useStore((x) => x.settings)
+  const project = useStore((x) => x.project)
+  const updateProject = useStore((x) => x.updateProject)
   const set = useStore((x) => x.setSettings)
   const notify = useStore((x) => x.notify)
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([])
@@ -88,7 +90,12 @@ export default function SettingsPanel() {
         <Toggle label="Clean up takes" hint="Lowers room noise between your words" checked={s.cleanTakes} onChange={(v) => set({ cleanTakes: v })} />
         <Toggle label="Loop record (cycle takes)" checked={s.loopRecord} onChange={(v) => set({ loopRecord: v })} />
         <Toggle label="Auto-trim silence" checked={s.autoTrim} onChange={(v) => set({ autoTrim: v })} />
-        <Toggle label="Match original loudness" hint="Sets each new take's volume to the original actor's level" checked={s.matchLevel} onChange={(v) => set({ matchLevel: v })} />
+        <Toggle
+          label="Keep my voice above the music"
+          hint="Levels every take against the music and effects under it, in preview and export. Your clip volume adjusts on top."
+          checked={project?.voiceLevel !== 'off'}
+          onChange={(v) => updateProject({ voiceLevel: v ? 'auto' : 'off' })}
+        />
         <Toggle label="Auto-align new takes" hint="Snap each new take to the original's timing" checked={s.autoAlign} onChange={(v) => set({ autoAlign: v })} />
         <Toggle label="Advance to next line" checked={s.autoAdvance} onChange={(v) => set({ autoAdvance: v })} />
         <Toggle label="Rhythmo band" checked={s.rhythmo} onChange={(v) => set({ rhythmo: v })} />

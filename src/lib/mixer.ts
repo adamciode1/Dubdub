@@ -8,6 +8,8 @@ import { backingVoices, type VoiceMap } from './backingVoice'
 import type { Keyframe, LineEdit, Pack, PackLine, Project, Take, FxPreset } from './types'
 import { defaultLineEdit } from './types'
 import { dbToGain } from './util'
+import { isNatural, voicedBuffer } from './voiceChanger'
+import { autoVoiceEnabled, planVoiceLevels, voiceBus as makeVoiceBus } from './voiceLevel'
 
 export interface ClipPlan {
   lineId: string
@@ -257,13 +259,31 @@ export async function scheduleMix(
   const sources: AudioScheduledSourceNode[] = []
   const to = opts.to ?? pack.duration + 5
   const clips = planClips(pack, project, takes, opts)
-  const buffers = await Promise.all(clips.map((c) => bufferFor(c.bufferKey).catch(() => null)))
+  const raw = await Promise.all(clips.map((c) => bufferFor(c.bufferKey).catch(() => null)))
+  // character voices are rendered first, so voice priority levels the voice you actually hear
+  const buffers = await Promise.all(
+    raw.map((b, i) => (b && clips[i].kind === 'take' && !isNatural(clips[i].edit.voice) ? voicedBuffer(b, clips[i].edit.voice!) : b)),
+  )
 
   const voiceBus = ctx.createGain()
   voiceBus.connect(dest)
 
+  // Voice priority: level every take against what plays under it (see voiceLevel.ts)
+  const autoVoice = autoVoiceEnabled(project)
+  const takeBus = autoVoice ? makeVoiceBus(ctx, voiceBus) : voiceBus
+  const backingBuf =
+    opts.includeBacking !== false && pack.backingKey && !project?.backing.muted ? await bufferFor(pack.backingKey).catch(() => null) : null
+  const originals = new Map<string, AudioBuffer | null>()
+  if (autoVoice)
+    for (const c of clips)
+      if (c.kind === 'take') {
+        const ln = pack.lines.find((l) => l.id === c.lineId)
+        originals.set(c.lineId, ln?.audioKey ? await bufferFor(ln.audioKey).catch(() => null) : null)
+      }
+  const levels = planVoiceLevels(project, clips, buffers, originals, backingBuf, project?.backing.gainDb ?? 0, project?.backing.duckDb ?? 0)
+
   const q = opts.quiet
-  const placeClip = (buf: AudioBuffer, sceneStart: number, bufOffset: number, length: number, edit: LineEdit, quietable = false) => {
+  const placeClip = (buf: AudioBuffer, sceneStart: number, bufOffset: number, length: number, edit: LineEdit, quietable = false, bus: AudioNode = voiceBus) => {
     const sceneEnd = Math.min(sceneStart + length, to)
     if (sceneEnd <= opts.from) return
     const into = Math.max(0, opts.from - sceneStart) // clip-local time where playback begins
@@ -290,14 +310,17 @@ export async function scheduleMix(
     }
     src.connect(fxIn)
     fxOut.connect(g)
-    tail.connect(voiceBus)
+    tail.connect(bus)
     src.start(when, bufOffset + into, dur)
     sources.push(src)
   }
 
   clips.forEach((c, i) => {
     const b = buffers[i]
-    if (b) placeClip(b, c.sceneStart, c.bufOffset, Math.min(c.length, b.duration - c.bufOffset), c.edit, c.lineId !== opts.guideLineId)
+    if (!b) return
+    const lv = levels.get(i)
+    const edit = lv ? { ...c.edit, gainDb: c.edit.gainDb + lv.autoDb } : c.edit
+    placeClip(b, c.sceneStart, c.bufOffset, Math.min(c.length, b.duration - c.bufOffset), edit, c.lineId !== opts.guideLineId, c.kind === 'take' ? takeBus : voiceBus)
   })
   for (const x of extra) placeClip(x.buffer, x.line.start, 0, x.buffer.duration, defaultLineEdit())
 
@@ -313,17 +336,19 @@ export async function scheduleMix(
       const res = 0.02
       const n = Math.max(2, Math.ceil(len / res) + 1)
       const curve = new Float32Array(n)
-      const takeSpans = clips.filter((c) => c.kind === 'take').map((c) => [c.sceneStart, c.sceneStart + c.length])
+      const takeSpans = clips.flatMap((c, i) => (c.kind === 'take' ? [[c.sceneStart, c.sceneStart + c.length, levels.get(i)?.extraDuckDb ?? 0]] : []))
       const duckDb = -Math.abs(b.duckDb || 0)
       for (let i = 0; i < n; i++) {
         const t = opts.from + i * res
         let v = dbToGain(b.gainDb) * valueAt(b.envelope, t)
         // smooth duck: full depth from 60 ms before a take to 120 ms after it, 150 ms ramps either side
-        if (duckDb) {
-          let k = 0
-          for (const [a, z] of takeSpans) k = Math.max(k, inSpan(t, a - 0.06, z + 0.12, 0.15))
-          if (k) v *= dbToGain(duckDb * k)
+        // extra dip where a take needs more room than the regular duck gives it (voice priority)
+        let dip = 0
+        for (const [a, z, extra] of takeSpans) {
+          const k = inSpan(t, a - 0.06, z + 0.12, 0.15)
+          if (k) dip = Math.max(dip, k * (Math.abs(duckDb) + extra))
         }
+        if (dip) v *= dbToGain(-dip)
         if (q) {
           const k = inSpan(t, q.from, q.to, 0.06)
           if (k) v *= dbToGain(-Math.abs(q.backingDb) * k)

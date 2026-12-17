@@ -21,6 +21,7 @@ export default function TakesPanel({ line }: { line: PackLine }) {
   const deleteTake = useStore((s) => s.deleteTake)
   useEngineStatus()
   const edit = editFor(project, line.id)
+  const autoLevel = project?.voiceLevel !== 'off'
   const active = takes.find((t) => t.id === edit.activeTakeId) ?? null
 
   const audition = (takeId: string) => {
@@ -105,16 +106,17 @@ export default function TakesPanel({ line }: { line: PackLine }) {
           </div>
           <button
             className="flex items-center gap-1.5 self-start rounded-md px-2 py-1 text-xs text-amber hover:bg-amber/10 disabled:opacity-40"
-            disabled={!line.audioKey}
-            title="Set this take's volume to the original actor's loudness"
+            disabled={autoLevel ? edit.gainDb === 0 : !line.audioKey}
+            title={autoLevel ? 'Clear your volume change: the take sits at its automatic level above the music' : "Set this take's volume to the original actor's loudness"}
             onClick={async () => {
+              if (autoLevel) return updateLine(line.id, { gainDb: 0 })
               const [o, tb] = await Promise.all([bufferFor(line.audioKey!), bufferFor(active.blobKey)])
               updateLine(line.id, { gainDb: levelMatchDb(o, sliceBuffer(tb, edit.trimIn, tb.duration - edit.trimOut)) })
             }}
           >
-            <Gauge size={13} /> Match original loudness
+            <Gauge size={13} /> {autoLevel ? 'Back to auto level' : 'Match original loudness'}
           </button>
-          <Slider label="Volume" min={-24} max={12} step={0.5} value={edit.gainDb} onCommit={commit} onChange={(v) => updateLine(line.id, { gainDb: v }, { history: false })} format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`} />
+          <Slider label={autoLevel ? 'Volume (vs auto level)' : 'Volume'} min={-24} max={12} step={0.5} value={edit.gainDb} onCommit={commit} onChange={(v) => updateLine(line.id, { gainDb: v }, { history: false })} format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`} />
           <Slider label="Pan" min={-1} max={1} step={0.05} value={edit.pan} onCommit={commit} onChange={(v) => updateLine(line.id, { pan: v }, { history: false })} format={(v) => (Math.abs(v) < 0.03 ? 'C' : v < 0 ? `L${Math.round(-v * 100)}` : `R${Math.round(v * 100)}`)} />
           <div className="grid grid-cols-2 gap-3">
             <Slider label="Fade in" min={0} max={1} step={0.01} value={edit.fadeIn} onCommit={commit} onChange={(v) => updateLine(line.id, { fadeIn: v }, { history: false })} format={(v) => `${Math.round(v * 1000)}ms`} />

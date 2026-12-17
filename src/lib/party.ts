@@ -130,7 +130,7 @@ function applyPartyLines() {
 }
 
 /** The fields of a line's edit that define how a take sounds and where it sits in the scene. */
-const SHARED_EDIT: (keyof LineEdit)[] = ['activeTakeId', 'offset', 'trimIn', 'trimOut', 'gainDb', 'fadeIn', 'fadeOut', 'envelope', 'fx', 'muted', 'pan']
+const SHARED_EDIT: (keyof LineEdit)[] = ['activeTakeId', 'offset', 'trimIn', 'trimOut', 'gainDb', 'fadeIn', 'fadeOut', 'envelope', 'fx', 'muted', 'pan', 'voice']
 const pickEdit = (e: Partial<LineEdit> | undefined) => {
   const o: Partial<LineEdit> = {}
   if (e) for (const k of SHARED_EDIT) if (e[k] !== undefined) (o as Record<string, unknown>)[k] = e[k]

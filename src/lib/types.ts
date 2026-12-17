@@ -61,6 +61,8 @@ export const FX_PRESETS: { id: FxPreset; label: string }[] = [
   { id: 'robot', label: 'Robot' },
 ]
 
+import type { VoiceParams } from './voiceChanger'
+
 export interface Keyframe {
   t: number // seconds relative to clip start (after trim)
   v: number // linear gain 0..2
@@ -76,6 +78,8 @@ export interface LineEdit {
   fadeOut: number
   envelope: Keyframe[]
   fx: FxPreset
+  /** Character voice applied to this line's take (pitch/formant/rough/tremble/breath). */
+  voice?: VoiceParams
   muted: boolean
   pan: number
 }
@@ -84,6 +88,10 @@ export interface Project {
   packId: string
   lines: Record<string, LineEdit>
   backing: { gainDb: number; muted: boolean; envelope: Keyframe[]; duckDb: number }
+  /** 'auto' (default): takes are levelled above the music at mix time. */
+  voiceLevel?: 'auto' | 'off'
+  /** Default voice per character; copied onto each line's edit (which is what the mixer uses). */
+  characterVoices?: Record<string, VoiceParams>
   guideForUnrecorded: boolean
   masterDb: number
   updatedAt: number

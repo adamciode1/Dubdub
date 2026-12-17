@@ -3,6 +3,7 @@ import { nanoid } from 'nanoid'
 import * as db from './lib/db'
 import { importLocalZip, importPackZip, fetchPackZip, type ImportProgress } from './lib/importer'
 import { defaultLineEdit, defaultProject, type LineEdit, type Pack, type Project, type Take } from './lib/types'
+import type { VoiceParams } from './lib/voiceChanger'
 import { defaultMic, type MicSettings } from './lib/recorder'
 import { forgetBuffer } from './lib/audio'
 import type { CatalogDetail, CatalogFile } from './lib/sources/types'
@@ -38,7 +39,7 @@ const defaultSettings: Settings = {
   latencyMs: 0,
   autoAdvance: true,
   autoTrim: true,
-  autoAlign: false,
+  autoAlign: true,
   matchLevel: true,
   showNsfw: false,
   rhythmo: true,
@@ -99,6 +100,7 @@ interface State {
   deletePack(id: string): Promise<void>
   updateLine(lineId: string, patch: Partial<LineEdit>, opts?: { history?: boolean }): void
   updateProject(patch: Partial<Project>, opts?: { history?: boolean }): void
+  setCharacterVoice(character: string, voice: VoiceParams): void
   commitHistory(): void
   undo(): void
   redo(): void
@@ -156,7 +158,14 @@ export const useStore = create<State>((set, get) => ({
   async openPack(id, line = 0, navigate = true) {
     const pack = await db.getPack(id)
     if (!pack) return get().notify('Pack not found in this browser', 'error')
-    const project = (await db.getProject(id)) ?? defaultProject(id)
+    let project = (await db.getProject(id)) ?? { ...defaultProject(id), voiceLevel: 'auto' as const }
+    if (!project.voiceLevel) {
+      // Migration: before voice priority, takes stored an automatic level-match gain in gainDb.
+      // The mixer now levels takes itself, so reset those to 0 to avoid boosting twice.
+      const lines = Object.fromEntries(Object.entries(project.lines).map(([k, e]) => [k, e.activeTakeId ? { ...e, gainDb: 0 } : e]))
+      project = { ...project, lines, voiceLevel: 'auto' }
+      db.putProject(project)
+    }
     const takes = await db.listTakes(id)
     set({ pack, project, takes, lineIndex: Math.min(line, pack.lines.length - 1), history: [], future: [], characterFilter: null, selectedLineId: null })
     if (navigate) {
@@ -270,6 +279,18 @@ export const useStore = create<State>((set, get) => ({
     if (!p) return
     if (opts?.history !== false) get().commitHistory()
     const next = { ...p, ...patch }
+    set({ project: next })
+    saveProject(next)
+  },
+  setCharacterVoice(character, voice) {
+    const p = get().project
+    const pack = get().pack
+    if (!p || !pack) return
+    get().commitHistory()
+    const lines = { ...p.lines }
+    for (const l of pack.lines)
+      if ((l.characters[0] ?? 'Other') === character) lines[l.id] = { ...defaultLineEdit(), ...(lines[l.id] ?? {}), voice }
+    const next: Project = { ...p, lines, characterVoices: { ...(p.characterVoices ?? {}), [character]: voice } }
     set({ project: next })
     saveProject(next)
   },

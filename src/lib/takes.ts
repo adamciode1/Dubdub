@@ -6,6 +6,9 @@ import type { LineEdit, PackLine, Take } from './types'
 import type { RecordResult } from './engine'
 
 /** Turn a raw record pass into a stored take + sensible default edit (handles, auto-trim, score). */
+/** Minimum envelope correlation before auto-align trusts its estimate. */
+export const ALIGN_MIN_CORR = 0.3
+
 export async function makeTake(
   packId: string,
   line: PackLine,
@@ -42,7 +45,12 @@ export async function makeTake(
       const m = matchScore(orig, sub, pos)
       score = m.score
       lagMs = m.lagMs
-      if (opts.autoAlign && Math.abs(m.lagMs) > 30 && Math.abs(m.lagMs) < 900) offset += m.lagMs / 1000
+      // Auto-align: snap the take onto the original's timing, but only when the two clearly match
+      // in shape (a deliberately different delivery keeps the timing you performed).
+      if (opts.autoAlign && Math.abs(m.lagMs) > 30 && Math.abs(m.lagMs) < 900) {
+        const { corr } = bestLag(orig, sub, 1.0)
+        if (corr >= ALIGN_MIN_CORR) offset += m.lagMs / 1000
+      }
       if (opts.matchLevel) gainDb = levelMatchDb(orig, sub)
     } catch {
       /* no score */

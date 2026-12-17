@@ -159,7 +159,7 @@ function StudioInner() {
       const { take, edit, voiced } = await makeTake(st.pack!.id, ln, r, {
         autoTrim: st.settings.autoTrim,
         autoAlign: st.settings.autoAlign,
-        matchLevel: st.settings.matchLevel,
+        matchLevel: st.project?.voiceLevel === 'off' && st.settings.matchLevel,
         player: st.settings.playerName || undefined,
         cleanUp: st.settings.cleanTakes,
       })
@@ -169,7 +169,8 @@ function StudioInner() {
         notify(`Your mic heard the scene (speakers?). Removed ${Math.round(r.bleed.reductionDb)} dB of it. Headphones give the cleanest takes.`)
       }
       await addTake(take, false)
-      updateLine(ln.id, edit)
+      const charVoice = st.project?.characterVoices?.[ln.characters[0] ?? 'Other']
+      updateLine(ln.id, st.project?.lines[ln.id]?.voice || !charVoice ? edit : { ...edit, voice: charVoice })
       window.dispatchEvent(new CustomEvent<Take>('dubdub:take', { detail: take }))
       if (!st.settings.loopRecord || r.samples.length / r.sampleRate < ln.duration + st.settings.postroll - 0.2) break
     }

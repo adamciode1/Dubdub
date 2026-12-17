@@ -140,9 +140,23 @@ function normalize(e: Float32Array) {
  * Cross-correlate two envelopes. Returns lag (seconds) to ADD to `take` to line it up with `orig`
  * (positive = take is early and should move later) and the normalized correlation at that lag.
  */
+/**
+ * Log-energy envelope with outliers capped: a plosive, click or mic bump becomes one loud frame
+ * instead of dominating the correlation (linear RMS envelopes let a 2 ms click outweigh a sentence).
+ */
+function robustEnvelope(b: AudioBuffer, hop: number) {
+  const e = envelope(b, hop)
+  const lg = Float32Array.from(e, (v) => 20 * Math.log10(v + 1e-6))
+  const sorted = [...lg].sort((p, q) => p - q)
+  const top = sorted[Math.floor(sorted.length * 0.95)] ?? 0
+  const floor = top - 45
+  for (let i = 0; i < lg.length; i++) lg[i] = Math.min(top, Math.max(floor, lg[i]))
+  return lg
+}
+
 export function bestLag(orig: AudioBuffer, take: AudioBuffer, maxLag = 1.0, hop = 0.01) {
-  const a = normalize(envelope(orig, hop))
-  const b = normalize(envelope(take, hop))
+  const a = normalize(robustEnvelope(orig, hop))
+  const b = normalize(robustEnvelope(take, hop))
   const L = Math.round(maxLag / hop)
   let best = -Infinity
   let bestK = 0
