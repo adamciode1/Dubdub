@@ -14,6 +14,9 @@ State at handoff: everything below is committed on `main` and deployed to https:
 | Multiplayer: P2P rooms, claim characters, take sync, synced premiere, reactions, Best Voice vote | `src/lib/party.ts`, `src/pages/Party.tsx` | Done, 2-browser test passes |
 | Pack maker: video to GameBanana-format ZIP (Theora .ogv, Vorbis lines), auto line detection | `src/pages/Maker.tsx` | Done |
 | Help/troubleshooting | `src/pages/Help.tsx` | Done |
+| Take clean-up: scene-bleed removal (pre-roll-calibrated echo canceller), floor-relative speech detection + trim, soft gate | `src/lib/bleed.ts`, `src/lib/dsp.ts`, `engine.record`, `takes.makeTake` | Done 2026-12-17, synthetic tests only (§7) |
+| Dialogue baked into a pack's backing track is cancelled (polarity-inverted original line at fitted lag/gain) | `src/lib/backingVoice.ts`, `scheduleMix` | Done 2026-12-17 |
+| Party: one owner per line, take edits synced, "I'm finished" → auto premiere → downloads in the room | `src/lib/party.ts`, `src/pages/Party.tsx`, `src/components/ExportPanel.tsx` | Done 2026-12-17 |
 
 ## 2. Architecture in one screen
 
@@ -43,7 +46,10 @@ Vercel Edge (api/): gb.ts (API relay), resolve.ts (redirect resolver), catalog.t
 7. **Rendering performance.** `useEngine()` re-renders every frame; use it only in tiny components (Monitor, Playhead, TimeReadout, WaveCompare). Everything else uses `useEngineStatus()`.
 8. **Zustand selectors** must not return new arrays or objects (React 19 + Zustand 5 loops forever). Select the raw slice and derive it with `useMemo`.
 9. **ffmpeg.wasm** is the single-thread core from jsdelivr (no COOP/COEP needed). All jobs go through `runFF` (it queues them, since the FS is shared). The first use downloads about 30 MB.
-10. **Party routing.** Use `openPack(id, line, false)` inside party flows so you don't navigate away. The premiere overlay is mounted globally in `App.tsx`.
+10. **Record pass = two renders of one mix.** `engine.record` plays `opts` live and renders the *same* `opts` (+ beeps) offline as the bleed reference. Anything that changes what the speakers play must go through `MixOptions`, or the reference stops matching and bleed removal degrades. The actor must be silent during the pre-roll (it is the calibration window); `calibEnd` = line start − 0.3 s.
+11. **Party edits travel with takes.** A take message carries the owner's `LineEdit` subset (`SHARED_EDIT` in `party.ts`); later edits to owned lines are debounced and sent as `edit` messages. Receivers never overwrite lines they own. Line ownership is `lineOwners()`: the player holding the *first* claimed character of the line. Don't go back to "any character matches", because then two players record the same line and the last take wins.
+12. **Choke.** `planClips` cuts a take's tail where the same character's next clip starts (unless the pack's own lines overlap there). The timeline reads `ClipPlan.choked` to draw the cut, so keep the two in sync.
+13. **Party routing.** Use `openPack(id, line, false)` inside party flows so you don't navigate away. The premiere overlay is mounted globally in `App.tsx`.
 
 ## 4. Infra and config
 
@@ -60,6 +66,10 @@ Vercel Edge (api/): gb.ts (API relay), resolve.ts (redirect resolver), catalog.t
 | `multiplayer.mjs` | Join, guest auto-import, roles, guest take reaches host about 5 s later, synced premiere, reactions |
 | `pack-maker.mjs` | 3/3 lines detected, Theora .ogv output, round-trips into the Studio |
 | `ios-browse.mjs` (prod, iPhone UA) | Both sources load, thumbnails show, import starts |
+| `cleanup-suite.mjs` (offline, 2026-12-17) | 31/31: bleed −24…−26 dB after the line and +15…20 dB voice/bleed in the line on 3 simulated speaker paths (140/310/90 ms, nonlinear), delay found ±0 ms, headphones untouched; VAD; gate; Maker detection 6/6 lines, ±80 ms edges, 2 voices by pitch; backing-voice cancel −70 dB (preview and 48 kHz export); choke; quiet window −23 dB; party ownership |
+| `flow-offline.mjs` (offline, 2026-12-17) | 10/10: synthetic pack import, record via the Studio button, timeline, WAV export, one-player "I'm finished" → auto premiere → voting → download panel |
+
+Not re-run on 2026-12-17 (the sandbox couldn't reach GameBanana or the PeerJS broker): `audio-suite`, `studio-ui`, `multiplayer`, `pack-maker`. `audio-suite` was adapted (record checks pass `quietOthers:false, removeBleed:false`, round-trips pass `cleanUp:false`, the duck check zeroes the new default first). **Run them first next session.**
 
 ## 6. Running the tests
 
@@ -71,6 +81,8 @@ node tests/e2e/studio-ui.mjs      # MOD=<gb mod id>, BASE=https://dubdub-flax.ve
 node tests/e2e/multiplayer.mjs
 node tests/e2e/pack-maker.mjs     # see the ffmpeg line at the top to make the clip
 node tests/e2e/ios-browse.mjs
+node tests/e2e/cleanup-suite.mjs  # offline DSP + mixer + party-ownership checks
+node tests/e2e/flow-offline.mjs   # offline UI flow with a synthetic pack
 python3 tests/audit/pack-audit.py <dir>   # structural audit of unzipped packs (needs ffprobe)
 npx tsx tests/audit/parser-check.ts <dir>
 ```
@@ -79,6 +91,7 @@ Screenshots go to `test-output/` (gitignored). Behind an HTTPS proxy, the script
 
 ## 7. Known gaps and risks (verify first)
 
+0. **Bleed removal is only proven on simulated rooms.** Verify on a real laptop on speakers and a phone: record a line with a loud scene, solo the take, and check the scene is gone and the voice isn't watery. Knobs are in `bleed.ts`: `L` (filter length), `mu`, residual over-subtraction `2` and floor `gMin`. It runs on the main thread (~0.5 s per 7.5 s of capture on desktop), so it may stutter on phones; move it to a Worker if it does. New projects duck the backing 6 dB under takes (was 0).
 1. **Never tested with a real microphone or real headphones.** All tests use Chrome's fake mic or a graph loopback. Bluetooth output latency is often under-reported by browsers (expect +150–250 ms of manual compensation).
 2. **Real Safari, iOS and Android haven't been tested**, only Chrome with an iPhone user agent. Big packs (about 90 MB) are held fully in memory during import, so iOS Safari may reload the tab.
 3. Multiplayer has no TURN server (see §4). The host is a single point of failure: if the host leaves, the room ends.
@@ -88,6 +101,7 @@ Screenshots go to `test-output/` (gitignored). Behind an HTTPS proxy, the script
 
 ## 8. Suggested backlog (highest value first)
 
+0. Real-device check of bleed removal (§7.0), then a "Test my setup" button: play noise, measure the echo path and latency once, and store the latency so `latencyMs` is set automatically.
 1. **Time-stretch alignment** (VocAlign-style): warp a take to the original's rhythm, not just shift it. Approach: DTW on MFCC/envelope features of original vs take, then a WSOLA/phase-vocoder time-map in an AudioWorklet or offline, stored as a warp map on `LineEdit` and applied in `scheduleMix` via pre-rendered warped buffers.
 2. **Streaming import for big packs**: write the download to IndexedDB/OPFS in chunks and unzip by streaming (fflate `Unzip` stream), to fix iOS memory.
 3. Real-device QA pass (Safari macOS/iOS, Android Chrome, Bluetooth headphones), then tune the latency defaults.

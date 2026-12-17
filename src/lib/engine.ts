@@ -3,6 +3,9 @@
  * (audio is master, video is drift-corrected), and runs ADR-style record passes.
  */
 import { beep, bufferFor, getCtx } from './audio'
+import { backingVoices } from './backingVoice'
+import { cancelBleed, type BleedReport } from './bleed'
+import { frameDb, rms, toDb } from './dsp'
 import { masterChain, planClips, scheduleMix, type MixOptions } from './mixer'
 import { mic } from './recorder'
 import type { Pack, PackLine, Project, Take } from './types'
@@ -15,12 +18,31 @@ export interface RecordConfig {
   guideInEar: boolean
   latencyMs: number
   loop?: boolean
+  /** Silence other voices and lower the backing while the actor speaks (keeps the scene out of the mic). */
+  quietOthers?: boolean
+  /** Learn the speaker → mic echo on the pre-roll and subtract the scene from the take. */
+  removeBleed?: boolean
 }
 
 export interface RecordResult {
   samples: Float32Array
   sampleRate: number
   head: number // seconds of audio captured before line.start
+  /** Noise floor of the (cleaned) mic while the actor was silent, in dBFS RMS; null if unknown. */
+  floorDb: number | null
+  /** The same floor measured the way dsp.frameDb measures speech (speech band, 20 ms frames). */
+  floorFrameDb: number | null
+  bleed: BleedReport | null
+}
+
+/** Render exactly what the speakers play during a record pass (mono), sample-aligned with context time t0. */
+async function renderReference(pack: Pack, project: Project | null, takes: Take[], opts: MixOptions, sr: number, beeps: number[]) {
+  const len = Math.ceil(((opts.to ?? pack.duration) - opts.from + 0.05) * sr)
+  const off = new OfflineAudioContext(1, Math.max(1, len), sr)
+  const master = masterChain(off, project?.masterDb ?? 0)
+  await scheduleMix(off, master, pack, project, takes, opts, 0)
+  for (const t of beeps) beep(off, master, t)
+  return (await off.startRendering()).getChannelData(0)
 }
 
 type Listener = () => void
@@ -130,7 +152,12 @@ class Engine {
 
   private async preload(pack: Pack, project: Project | null, takes: Take[], opts: MixOptions) {
     const keys = planClips(pack, project, takes, opts).map((c) => c.bufferKey)
-    if (pack.backingKey) keys.push(pack.backingKey)
+    if (pack.backingKey) {
+      keys.push(pack.backingKey)
+      // dialogue baked into the backing is cancelled with the original lines: have those decoded too
+      const voices = await backingVoices(pack).catch(() => ({}))
+      for (const l of pack.lines) if (l.audioKey && l.id in voices) keys.push(l.audioKey)
+    }
     await Promise.all(keys.map((k) => bufferFor(k).catch(() => null)))
   }
 
@@ -213,45 +240,79 @@ class Engine {
     const from = Math.max(0, line.start - cfg.preroll)
     const head = Math.min(0.5, line.start - from)
     const to = Math.min(pack.duration + 2, line.start + line.duration + cfg.postroll)
+    const opts: MixOptions = {
+      from,
+      to,
+      exclude: new Set([line.id]),
+      guideLineId: cfg.guideInEar ? line.id : null,
+      guideDb: -14,
+      useTakes: true,
+      quiet: cfg.quietOthers ? { from: line.start - 0.25, to, backingDb: 14 } : undefined,
+    }
+    const beepAt = cfg.beeps ? [3, 2, 1].map((k) => line.start - from - k).filter((t) => t >= -0.01) : []
+    // What the speakers will play, rendered offline while the pass runs (reference for bleed removal)
+    const refP = cfg.removeBleed !== false ? renderReference(pack, project, takes, opts, ctx.sampleRate, beepAt).catch(() => null) : Promise.resolve(null)
     let lineCtx = 0
+    let startCtx = 0
     let captured: RecordResult | null = null
     this.recording = true
     this.emit()
     let began = false
-    await this.play(
-      pack,
-      project,
-      takes,
-      { from, to, exclude: new Set([line.id]), guideLineId: cfg.guideInEar ? line.id : null, guideDb: -14, useTakes: true },
-      {
-        beforeStart: (t0, c, out) => {
-          lineCtx = t0 + (line.start - from)
-          if (cfg.beeps) for (const k of [3, 2, 1]) if (lineCtx - k >= t0 - 0.01) beep(c, out, lineCtx - k)
-          mic.begin()
-          began = true
-        },
-        onTick: (t) => {
-          const ph = t < line.start ? 'preroll' : t < line.start + line.duration ? 'line' : 'post'
-          if (ph !== this.phase) {
-            this.phase = ph
-            this.emit()
-          }
-        },
+    await this.play(pack, project, takes, opts, {
+      beforeStart: (t0, c, out) => {
+        startCtx = t0
+        lineCtx = t0 + (line.start - from)
+        for (const t of beepAt) beep(c, out, t0 + t)
+        mic.begin()
+        began = true
       },
-    )
+      onTick: (t) => {
+        const ph = t < line.start ? 'preroll' : t < line.start + line.duration ? 'line' : 'post'
+        if (ph !== this.phase) {
+          this.phase = ph
+          this.emit()
+        }
+      },
+    })
     if (began) {
+      const sr = ctx.sampleRate
       const comp = (ctx.outputLatency || 0) + (ctx.baseLatency || 0) + mic.inputLatency + cfg.latencyMs / 1000
       const endCtx = Math.min(ctx.currentTime, lineCtx + (to - line.start))
       // keep capturing for the latency window so the end of the take isn't cut off
       if (comp > 0) await new Promise((r) => setTimeout(r, comp * 1000 + 60))
-      const samples = mic.end(lineCtx - head + comp, endCtx + comp)
-      if (samples.length > ctx.sampleRate * 0.2) captured = { samples, sampleRate: ctx.sampleRate, head }
+      // Capture everything from the start of the pass: the pre-roll is where the echo path is learned.
+      let full = mic.end(startCtx, endCtx + comp + 0.05)
+      const takeFrom = Math.max(0, Math.round((lineCtx - head + comp - startCtx) * sr))
+      const takeTo = Math.min(full.length, Math.round((endCtx + comp - startCtx) * sr))
+      // the actor is silent until the line (minus a margin for eager starts)
+      const calibEnd = Math.max(0, Math.round((lineCtx - startCtx - 0.3) * sr))
+      let bleed: BleedReport | null = null
+      const ref = await refP
+      if (ref) {
+        const r = cancelBleed(full, ref, sr, calibEnd)
+        bleed = r.report
+        full = r.samples
+      }
+      const { floorDb, floorFrameDb } = measureFloor(full, sr, calibEnd)
+      const samples = full.slice(takeFrom, takeTo)
+      if (samples.length > sr * 0.2) captured = { samples, sampleRate: sr, head, floorDb, floorFrameDb, bleed }
     }
     this.recording = false
     this.phase = 'idle'
     this.emit()
     return captured
   }
+}
+
+/** Room noise while the actor is silent (pre-roll), so speech detection is relative to *this* room. */
+function measureFloor(x: Float32Array, sr: number, calibEnd: number) {
+  const a = Math.floor(sr * 0.1)
+  if (calibEnd - a < sr * 0.3) return { floorDb: null, floorFrameDb: null }
+  const seg = x.subarray(a, calibEnd)
+  const fr = frameDb(seg, sr)
+  const sorted = Float32Array.from(fr).sort()
+  // median frame: robust to a beep or a cough in the pre-roll
+  return { floorDb: toDb(rms(seg)), floorFrameDb: sorted[sorted.length >> 1] ?? null }
 }
 
 export const engine = new Engine()

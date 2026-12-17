@@ -4,6 +4,7 @@
  * so preview and export are sample-identical.
  */
 import { bufferFor } from './audio'
+import { backingVoices, type VoiceMap } from './backingVoice'
 import type { Keyframe, LineEdit, Pack, PackLine, Project, Take, FxPreset } from './types'
 import { defaultLineEdit } from './types'
 import { dbToGain } from './util'
@@ -14,8 +15,10 @@ export interface ClipPlan {
   bufferKey: string
   sceneStart: number // where the (trimmed) clip starts in scene time
   bufOffset: number // offset into the buffer where the clip starts (trimIn)
-  length: number // clip length after trims
+  length: number // clip length after trims (and after choke, see below)
   edit: LineEdit
+  /** Seconds cut off the clip's tail because the next clip on the same character track starts there. */
+  choked?: number
 }
 
 export interface MixOptions {
@@ -28,7 +31,22 @@ export interface MixOptions {
   useTakes?: boolean
   override?: { lineId: string; takeId: string } // audition a specific take
   includeBacking?: boolean
+  /**
+   * Record pass on speakers: silence every other voice and lower the backing over [from, to] (scene time),
+   * so the mic hears as little of the scene as possible while the actor speaks. The guide is not affected.
+   */
+  quiet?: { from: number; to: number; backingDb: number }
 }
+
+/** 0..1: how much scene time `t` is inside [a, z], with linear ramps of `ramp` s on both sides. */
+export function inSpan(t: number, a: number, z: number, ramp: number) {
+  if (t >= a && t <= z) return 1
+  const d = t < a ? a - t : t - z
+  return d >= ramp ? 0 : 1 - d / ramp
+}
+
+/** Character track a line sits on (the timeline draws the same tracks). */
+export const trackOf = (line: PackLine) => line.characters[0] ?? 'Other'
 
 export const valueAt = (env: Keyframe[], t: number, dflt = 1) => {
   if (!env.length) return dflt
@@ -70,6 +88,41 @@ export function planClips(pack: Pack, project: Project | null, takes: Take[], op
         length: line.duration,
         edit: { ...defaultLineEdit(), gainDb: guide ? (opts.guideDb ?? -10) : 0, fadeIn: 0, fadeOut: 0 },
       })
+    }
+  }
+  return chokeTracks(pack, plans, opts.guideLineId ?? null)
+}
+
+/**
+ * One character can't say two lines at once. When a take's tail (breath, room tone, a late word) runs into
+ * the next clip on the same character track, cut it there with a short fade, unless the pack itself has
+ * those two lines overlapping (then the take may run as long as its original line did).
+ */
+export function chokeTracks(pack: Pack, plans: ClipPlan[], guideLineId: string | null = null) {
+  const lineOf = new Map(pack.lines.map((l) => [l.id, l]))
+  const tracks = new Map<string, ClipPlan[]>()
+  for (const p of plans) {
+    if (p.lineId === guideLineId) continue
+    const k = trackOf(lineOf.get(p.lineId)!)
+    let a = tracks.get(k)
+    if (!a) tracks.set(k, (a = []))
+    a.push(p)
+  }
+  for (const clips of tracks.values()) {
+    clips.sort((a, b) => a.sceneStart - b.sceneStart)
+    for (let i = 0; i < clips.length - 1; i++) {
+      const a = clips[i]
+      if (a.kind !== 'take') continue
+      const next = clips.slice(i + 1).find((b) => b.sceneStart > a.sceneStart + 0.05)
+      if (!next) continue
+      const la = lineOf.get(a.lineId)!
+      const limit = Math.max(next.sceneStart, la.start + la.duration + 0.15)
+      const end = a.sceneStart + a.length
+      if (end <= limit + 0.001) continue
+      const length = Math.max(0.05, limit - a.sceneStart)
+      a.choked = a.length - length
+      a.length = length
+      a.edit = { ...a.edit, fadeOut: Math.min(Math.max(a.edit.fadeOut, 0.025), length / 2) }
     }
   }
   return plans
@@ -176,7 +229,7 @@ export function buildFx(ctx: BaseAudioContext, fx: FxPreset, when: number, stopA
  * Keyframes are anchored to the take audio (buffer time = bufOffset + clip time), so trimming
  * a clip never moves its automation relative to the words.
  */
-function gainCurve(edit: LineEdit, length: number, fromT: number, bufOffset = 0, res = 0.01) {
+function gainCurve(edit: LineEdit, length: number, fromT: number, bufOffset = 0, res = 0.01, scene?: (clipT: number) => number) {
   const n = Math.max(2, Math.ceil((length - fromT) / res) + 1)
   const c = new Float32Array(n)
   const base = dbToGain(edit.gainDb)
@@ -185,7 +238,7 @@ function gainCurve(edit: LineEdit, length: number, fromT: number, bufOffset = 0,
     let f = 1
     if (edit.fadeIn > 0 && t < edit.fadeIn) f *= t / edit.fadeIn
     if (edit.fadeOut > 0 && t > length - edit.fadeOut) f *= Math.max(0, (length - t) / edit.fadeOut)
-    c[i] = base * valueAt(edit.envelope, bufOffset + t) * f
+    c[i] = base * valueAt(edit.envelope, bufOffset + t) * f * (scene ? scene(t) : 1)
   }
   return c
 }
@@ -209,7 +262,8 @@ export async function scheduleMix(
   const voiceBus = ctx.createGain()
   voiceBus.connect(dest)
 
-  const placeClip = (buf: AudioBuffer, sceneStart: number, bufOffset: number, length: number, edit: LineEdit) => {
+  const q = opts.quiet
+  const placeClip = (buf: AudioBuffer, sceneStart: number, bufOffset: number, length: number, edit: LineEdit, quietable = false) => {
     const sceneEnd = Math.min(sceneStart + length, to)
     if (sceneEnd <= opts.from) return
     const into = Math.max(0, opts.from - sceneStart) // clip-local time where playback begins
@@ -220,7 +274,7 @@ export async function scheduleMix(
     src.buffer = buf
     const [fxIn, fxOut] = buildFx(ctx, edit.fx, when, when + dur + 3)
     const g = ctx.createGain()
-    const curve = gainCurve(edit, length, into, bufOffset)
+    const curve = gainCurve(edit, length, into, bufOffset, 0.01, q && quietable ? (t) => 1 - inSpan(sceneStart + t, q.from, q.to, 0.06) : undefined)
     g.gain.value = curve[0]
     try {
       g.gain.setValueCurveAtTime(curve, when, Math.max(0.02, length - into))
@@ -243,7 +297,7 @@ export async function scheduleMix(
 
   clips.forEach((c, i) => {
     const b = buffers[i]
-    if (b) placeClip(b, c.sceneStart, c.bufOffset, Math.min(c.length, b.duration - c.bufOffset), c.edit)
+    if (b) placeClip(b, c.sceneStart, c.bufOffset, Math.min(c.length, b.duration - c.bufOffset), c.edit, c.lineId !== opts.guideLineId)
   })
   for (const x of extra) placeClip(x.buffer, x.line.start, 0, x.buffer.duration, defaultLineEdit())
 
@@ -260,11 +314,20 @@ export async function scheduleMix(
       const n = Math.max(2, Math.ceil(len / res) + 1)
       const curve = new Float32Array(n)
       const takeSpans = clips.filter((c) => c.kind === 'take').map((c) => [c.sceneStart, c.sceneStart + c.length])
-      const duck = dbToGain(-Math.abs(b.duckDb || 0))
+      const duckDb = -Math.abs(b.duckDb || 0)
       for (let i = 0; i < n; i++) {
         const t = opts.from + i * res
         let v = dbToGain(b.gainDb) * valueAt(b.envelope, t)
-        if (b.duckDb && takeSpans.some(([a, z]) => t > a - 0.08 && t < z + 0.15)) v *= duck
+        // smooth duck: full depth from 60 ms before a take to 120 ms after it, 150 ms ramps either side
+        if (duckDb) {
+          let k = 0
+          for (const [a, z] of takeSpans) k = Math.max(k, inSpan(t, a - 0.06, z + 0.12, 0.15))
+          if (k) v *= dbToGain(duckDb * k)
+        }
+        if (q) {
+          const k = inSpan(t, q.from, q.to, 0.06)
+          if (k) v *= dbToGain(-Math.abs(q.backingDb) * k)
+        }
         curve[i] = v
       }
       g.gain.value = curve[0]
@@ -272,6 +335,27 @@ export async function scheduleMix(
       src.connect(g).connect(dest)
       src.start(t0, opts.from, len)
       sources.push(src)
+      // Original dialogue baked into the backing: cancel it with the polarity-inverted line, through the
+      // same gain node so it follows the backing's envelope, ducking and quiet window exactly.
+      const voices = await backingVoices(pack).catch(() => ({}) as VoiceMap)
+      const end = opts.from + len
+      for (const line of pack.lines) {
+        const fit = voices[line.id]
+        if (!fit || !line.audioKey) continue
+        const lb = await bufferFor(line.audioKey).catch(() => null)
+        if (!lb) continue
+        const s0 = line.start + fit.lag
+        const s1 = Math.min(s0 + lb.duration, end)
+        if (s1 <= opts.from) continue
+        const into = Math.max(0, opts.from - s0)
+        const anti = ctx.createBufferSource()
+        anti.buffer = lb
+        const inv = ctx.createGain()
+        inv.gain.value = -fit.gain
+        anti.connect(inv).connect(g)
+        anti.start(t0 + Math.max(0, s0 - opts.from), into, s1 - Math.max(s0, opts.from))
+        sources.push(anti)
+      }
     }
   }
   return sources

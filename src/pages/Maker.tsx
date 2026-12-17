@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Scissors, Upload, Wand2, Plus, Trash2, Play, Package, Loader2, Image as ImageIcon, CornerDownRight } from 'lucide-react'
 import { nanoid } from 'nanoid'
 import { useStore } from '../store'
-import { decodeBlob, encodeWav, mono, peaks, voicedSegments } from '../lib/audio'
+import { decodeBlob, encodeWav, mono, peaks } from '../lib/audio'
+import { detectLines, rms } from '../lib/dsp'
 import { extractAudio, wavToOgg, runFF, grabFrame } from '../lib/media'
 import { buildPackZip } from '../lib/packFormat'
 import { importPackZip } from '../lib/importer'
@@ -69,9 +70,16 @@ export default function Maker() {
 
   const autoDetect = () => {
     if (!audio) return
-    const segs = voicedSegments(audio, 0.45, 0.3)
-    setLines(segs.map(([a, b], i) => ({ id: nanoid(6), start: +Math.max(0, a - 0.05).toFixed(3), end: +Math.min(audio.duration, b + 0.1).toFixed(3), character: i % 2 ? 'Character B' : 'Character A', caption: '' })))
-    notify(`Found ${segs.length} lines. Name the characters and type the captions.`, 'ok')
+    let x = mono(audio)
+    // With a music-only track loaded, look for dialogue in what the music doesn't explain.
+    if (backing && backing.sampleRate === audio.sampleRate) {
+      const b = mono(backing)
+      const d = x.map((v, i) => v - (b[i] ?? 0))
+      if (rms(d) < 0.7 * rms(x)) x = d
+    }
+    const segs = detectLines(x, audio.sampleRate)
+    setLines(segs.map((l) => ({ id: nanoid(6), start: +l.start.toFixed(3), end: +l.end.toFixed(3), character: l.voice ? 'Character B' : 'Character A', caption: '' })))
+    notify(segs.length ? `Found ${segs.length} lines. Name the characters and type the captions.` : 'No dialogue found. Mark lines with I / O while watching.', segs.length ? 'ok' : 'error')
   }
 
   // tick
@@ -164,7 +172,13 @@ export default function Maker() {
   const onMove = (e: React.PointerEvent) => {
     if (!drag.current || !audio) return
     const r = (e.target as HTMLElement).getBoundingClientRect()
-    const s = clamp(((e.clientX - r.left) / r.width) * audio.duration, 0, audio.duration)
+    let s = clamp(((e.clientX - r.left) / r.width) * audio.duration, 0, audio.duration)
+    // edges can't cross the neighbouring lines, so two lines never share audio
+    const sorted = [...lines].sort((a, b) => a.start - b.start)
+    const i = sorted.findIndex((l) => l.id === drag.current!.id)
+    const me = sorted[i]
+    if (drag.current.edge === 'start') s = clamp(s, (sorted[i - 1]?.end ?? 0) + 0.02, me.end - 0.1)
+    else s = clamp(s, me.start + 0.1, (sorted[i + 1]?.start ?? audio.duration) - 0.02)
     upd(drag.current.id, { [drag.current.edge]: +s.toFixed(3) })
   }
 
@@ -197,6 +211,9 @@ export default function Maker() {
   const build = async (addToLibrary: boolean) => {
     if (!file || !audio || !lines.length) return
     if (lines.some((l) => l.end <= l.start)) return notify('A line ends before it starts', 'error')
+    const ordered = [...lines].sort((a, b) => a.start - b.start)
+    const overlaps = ordered.filter((l, i) => i < ordered.length - 1 && l.end > ordered[i + 1].start + 0.01).length
+    if (overlaps) notify(`${overlaps} line${overlaps > 1 ? 's' : ''} overlapped the next one and ${overlaps > 1 ? 'were' : 'was'} cut where the next line starts`)
     const v = vRef.current!
     v.pause()
     try {
@@ -207,9 +224,17 @@ export default function Maker() {
       for (let i = 0; i < sorted.length; i++) {
         const l = sorted[i]
         setBusy({ p: (i / sorted.length) * 0.5, msg: `Cutting line ${i + 1}/${sorted.length}…` })
+        // a line's audio stops where the next line starts, with short fades: no voice leaks between lines
+        const endS = Math.min(l.end, sorted[i + 1] ? sorted[i + 1].start : l.end)
         const a = Math.floor(l.start * sr)
-        const z = Math.floor(l.end * sr)
-        const wav = encodeWav([mono(audio).slice(a, z)], sr)
+        const z = Math.max(a + 1, Math.floor(endS * sr))
+        const cut = mono(audio).slice(a, z)
+        const f = Math.min(Math.floor(0.008 * sr), cut.length >> 1)
+        for (let j = 0; j < f; j++) {
+          cut[j] *= j / f
+          cut[cut.length - 1 - j] *= j / f
+        }
+        const wav = encodeWav([cut], sr)
         const ogg = await wavToOgg(new Uint8Array(await wav.arrayBuffer()))
         v.currentTime = l.start + 0.05
         await new Promise((r) => v.addEventListener('seeked', r, { once: true }))

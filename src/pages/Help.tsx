@@ -42,8 +42,18 @@ export default function Help() {
         <Q q="My takes always land late (or early)">
           Every audio device adds some delay. Open <b>Mic &amp; record → Latency compensation</b> and raise it until your takes line up. Bluetooth headphones typically need +150 to +250 ms. Wired headphones need roughly 0 to 40.
         </Q>
-        <Q q="I hear the original voice in my recording">
-          Use headphones: open speakers bleed the scene into your mic. If you must use speakers, turn on <b>Echo cancellation</b>.
+        <Q q="I hear the scene, the original voice or other players in my take">
+          Speakers play the scene into your mic. DubDub fights this three ways, all on by default in <b>Mic &amp; record</b>: <b>Quiet the scene while I speak</b> mutes the other voices and lowers the music during your line;{' '}
+          <b>Remove scene bleed</b> learns the speaker-to-mic echo during the pre-roll (stay silent until the beeps finish) and subtracts it; <b>Clean up takes</b> lowers what’s left between your words. Headphones still give the cleanest result. Keep the
+          guide-in-ear option off on speakers.
+        </Q>
+        <Q q="The original actor talks over my take">
+          Some packs ship a background track that still contains the dialogue. DubDub detects this and cancels the original line out of the background, both in preview and in exports. Lowering <b>Pro timeline → Duck music under voices</b> helps with
+          whatever remains.
+        </Q>
+        <Q q="How does a party end?">
+          In the recording session everyone presses <b>I’m finished</b> (also in the Studio header). When the last player does, the premiere starts on every device at the same moment. Afterwards you can vote and download the dub (MP4, WAV, every voice
+          separately) right from the room. Lines nobody recorded play the original voice.
         </Q>
         <Q q="Importing a pack is slow">
           Most packs ship their video as Theora (.ogv), which Chrome and Safari can’t play. DubDub converts it once to MP4 on import so scrubbing and exporting are instant afterwards. The first import also downloads the media engine (~30 MB, cached afterwards).

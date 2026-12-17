@@ -106,7 +106,7 @@ export const defaultLineEdit = (): LineEdit => ({
 export const defaultProject = (packId: string): Project => ({
   packId,
   lines: {},
-  backing: { gainDb: 0, muted: false, envelope: [], duckDb: 0 },
+  backing: { gainDb: 0, muted: false, envelope: [], duckDb: 6 }, // music dips 6 dB under your takes
   guideForUnrecorded: true,
   masterDb: 0,
   updatedAt: Date.now(),

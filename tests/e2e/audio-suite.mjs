@@ -105,7 +105,7 @@ for (const mod of PACKS) {
         const o = await mono48(line.audioKey)
         const samples = new Float32Array(Math.round((head + 0.7) * sr) + o.length)
         samples.set(o, Math.round(head * sr))
-        const { take, edit } = await T.makeTake(pack.id, line, { samples, sampleRate: sr, head }, { autoTrim: true, autoAlign: false })
+        const { take, edit } = await T.makeTake(pack.id, line, { samples, sampleRate: sr, head }, { autoTrim: true, autoAlign: false, cleanUp: false })
         await S().addTake(take, false)
         S().updateLine(line.id, { ...edit, gainDb: 0 }, { history: false })
       }
@@ -235,10 +235,12 @@ for (const mod of PACKS) {
     if (want('duck') && L && pack.backingKey) {
       const lines0 = structuredClone(P().lines)
       for (const l of pack.lines) S().updateLine(l.id, { gainDb: -120 }, { history: false })
+      const duck0 = P().backing.duckDb
+      S().updateProject({ backing: { ...P().backing, duckDb: 0 } }, { history: false })
       const nod = await renderMono({})
       S().updateProject({ backing: { ...P().backing, duckDb: 12 } }, { history: false })
       const du = await renderMono({})
-      S().updateProject({ backing: { ...P().backing, duckDb: 0 }, lines: lines0 }, { history: false })
+      S().updateProject({ backing: { ...P().backing, duckDb: duck0 }, lines: lines0 }, { history: false })
       const [a, z] = winOf(L, -0.2)
       const dd = 20 * Math.log10(rms(du, a, z) / (rms(nod, a, z) + 1e-12))
       check('ducking: -12 dB under takes', rms(nod, a, z) < 1e-4 || Math.abs(dd + 12) < 1.5, `${dd.toFixed(1)} dB`)
@@ -278,21 +280,21 @@ for (const mod of PACKS) {
       engine['out']().connect(mic['gain'])
       S().updateProject({ backing: { ...P().backing, muted: true } }, { history: false })
       const comp = ((ctx.outputLatency || 0) + (ctx.baseLatency || 0) + mic.inputLatency) * 1000
-      const r = await engine.record(pack, P(), S().takes, L, { preroll: 1.5, postroll: 0.5, beeps: false, guideInEar: true, latencyMs: -comp })
+      const r = await engine.record(pack, P(), S().takes, L, { preroll: 1.5, postroll: 0.5, beeps: false, guideInEar: true, latencyMs: -comp, quietOthers: false, removeBleed: false })
       engine['out']().disconnect(mic['gain'])
       S().updateProject({ backing: { ...P().backing, muted: false } }, { history: false })
       if (!r) check('record: loopback take lands on time', false, 'no audio captured')
       else {
         let pk = 0
         for (const v of r.samples) pk = Math.max(pk, Math.abs(v))
-        const { take, edit } = await T.makeTake(pack.id, L, r, { autoTrim: true, autoAlign: false })
+        const { take, edit } = await T.makeTake(pack.id, L, r, { autoTrim: true, autoAlign: false, cleanUp: false })
         await S().addTake(take, false)
         const sc = await T.scoreTake(L, take, { ...defaultLineEdit(), ...edit })
         check('record: capture aligned to the scene', Math.abs(sc.lagMs) <= 10 && pk > 0.01, `lag ${sc.lagMs} ms, peak ${pk.toFixed(2)}, captured ${(r.samples.length / r.sampleRate).toFixed(2)} s, compensation ${comp.toFixed(0)} ms`)
         // early stop: a pass stopped mid-line still yields an aligned partial take
         setTimeout(() => engine.stop(), (1.5 + Math.min(1.2, L.duration / 2)) * 1000 + 150)
         engine['out']().connect(mic['gain'])
-        const r2 = await engine.record(pack, P(), S().takes, L, { preroll: 1.5, postroll: 0.5, beeps: false, guideInEar: true, latencyMs: -comp })
+        const r2 = await engine.record(pack, P(), S().takes, L, { preroll: 1.5, postroll: 0.5, beeps: false, guideInEar: true, latencyMs: -comp, quietOthers: false, removeBleed: false })
         engine['out']().disconnect(mic['gain'])
         check('record: early stop keeps a partial take', !!r2 && r2.samples.length / r2.sampleRate > 0.5 && r2.samples.length / r2.sampleRate < L.duration + 1, r2 ? `${(r2.samples.length / r2.sampleRate).toFixed(2)} s` : 'none')
       }

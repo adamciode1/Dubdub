@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import QRCode from 'qrcode'
-import { Users, Copy, Crown, Mic, Play, LogOut, Check, Loader2, Trophy, UserX, Film, Clapperboard, Upload } from 'lucide-react'
+import { Users, Copy, Crown, Mic, Play, LogOut, Check, Loader2, Trophy, UserX, Film, Clapperboard, Upload, Flag, Download } from 'lucide-react'
 import { useStore } from '../store'
-import { useParty, createRoom, joinRoom, leaveRoom, setMyRoles, hostSetStatus, hostPremiere, hostChangePack, react, vote, kick, assignedLines } from '../lib/party'
+import { useParty, createRoom, joinRoom, leaveRoom, setMyRoles, hostSetStatus, hostPremiere, hostChangePack, react, vote, kick, assignedLines, setFinished } from '../lib/party'
+import ExportPanel from '../components/ExportPanel'
 import { engine } from '../lib/engine'
 import { useBlobUrl, useEngine } from '../lib/hooks'
 import { Button, Progress } from '../components/ui'
@@ -182,7 +183,9 @@ export default function Party() {
   const unassigned = chars.filter((c) => !takenBy.has(c))
   const totalAssigned = st.players.reduce((a, p) => a + p.assigned, 0)
   const totalDone = st.players.reduce((a, p) => a + p.done, 0)
-  const myLines = pack && me ? assignedLines(pack, me.roles) : new Set<string>()
+  const myLines = pack && me ? assignedLines(pack, me.id, st.players) : new Set<string>()
+  const finishedCount = st.players.filter((p) => p.finished).length
+  const waitingFor = st.players.filter((p) => !p.finished).map((p) => (p.id === st.meId ? 'you' : p.name))
 
   const tally = Object.values(st.votes).reduce<Record<string, number>>((a, v) => ((a[v] = (a[v] ?? 0) + 1), a), {})
   const winner = Object.entries(tally).sort((a, b) => b[1] - a[1])[0]
@@ -331,6 +334,32 @@ export default function Party() {
               <p className="tc mt-1 text-xs text-ink-400">
                 {totalDone}/{totalAssigned} lines recorded by the room
               </p>
+              <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-ink-700 p-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold">
+                    {finishedCount}/{st.players.length} finished
+                  </p>
+                  <p className="truncate text-xs text-ink-400">
+                    {waitingFor.length ? `Waiting for ${waitingFor.join(', ')}. The premiere starts by itself when everyone is finished.` : 'Everyone is finished. Starting the premiere…'}
+                  </p>
+                </div>
+                <Button variant={me?.finished ? 'soft' : 'primary'} onClick={() => setFinished(!me?.finished)} data-testid="finish-btn">
+                  {me?.finished ? (
+                    <>
+                      <Check size={16} /> Finished (undo)
+                    </>
+                  ) : (
+                    <>
+                      <Flag size={16} /> I'm finished
+                    </>
+                  )}
+                </Button>
+              </div>
+              {me && !me.finished && me.done < me.assigned && (
+                <p className="mt-2 text-xs text-ink-500">
+                  {me.assigned - me.done} of your lines have no take yet. They’ll play the original voice.
+                </p>
+              )}
               {st.isHost && (
                 <Button className="mt-4 w-full" variant="primary" onClick={hostPremiere} disabled={!totalDone}>
                   <Film size={16} /> {totalDone < totalAssigned ? 'Premiere now (some lines unrecorded)' : 'Premiere the dub!'}
@@ -363,6 +392,13 @@ export default function Party() {
                 <p className="mt-3 text-ink-400">No votes were cast.</p>
               )}
               <p className="mt-3 text-xs text-ink-400">{Object.keys(st.votes).length} vote(s) in</p>
+              <div className="mt-5 border-t border-ink-700 pt-4">
+                <p className="mb-2 flex items-center gap-2 text-sm font-semibold">
+                  <Download size={15} className="text-amber" /> Download the dub
+                </p>
+                {haveP && pack?.id === st.pack?.packId ? <ExportPanel compact /> : <p className="text-xs text-ink-400">Get the pack first to export.</p>}
+                <p className="mt-2 text-[11px] text-ink-500">Everything renders on this device with every player’s takes. Nothing is uploaded.</p>
+              </div>
               {st.isHost && (
                 <div className="mt-4 flex flex-wrap gap-2">
                   {st.status === 'voting' && (
@@ -393,6 +429,7 @@ export default function Party() {
                     {p.name} {p.host && <Crown size={12} className="text-amber" />} {p.id === st.meId && <span className="text-xs font-normal text-ink-400">(you)</span>}
                   </p>
                   <p className="truncate text-xs text-ink-400">{p.roles.join(', ') || 'no characters yet'}</p>
+                  {st.status === 'recording' && p.finished && <p className="text-[11px] font-semibold text-take">✓ finished</p>}
                   {st.status === 'recording' && p.assigned > 0 && <Progress value={p.done / p.assigned} tone="take" className="mt-1" />}
                 </div>
                 {!p.ready && <Loader2 size={14} className="animate-spin text-ink-400" />}

@@ -3,7 +3,7 @@ import { MousePointer2, PenLine, Undo2, Redo2, ZoomIn, ZoomOut, VolumeX, Volume2
 import { useStore } from '../../store'
 import { useBuffer, useEngine } from '../../lib/hooks'
 import { peaks } from '../../lib/audio'
-import { editFor, valueAt } from '../../lib/mixer'
+import { editFor, planClips, valueAt } from '../../lib/mixer'
 import { engine } from '../../lib/engine'
 import { charColor, clamp, fmtTime } from '../../lib/util'
 import type { Keyframe, LineEdit, PackLine, Take } from '../../lib/types'
@@ -156,7 +156,7 @@ function Envelope({
 
 type DragMode = 'slip' | 'trimL' | 'trimR'
 
-function TakeClip({ line, take, edit, pps, tool, selected, lane }: { line: PackLine; take: Take; edit: LineEdit; pps: number; tool: 'select' | 'env'; selected: boolean; lane: number }) {
+function TakeClip({ line, take, edit, pps, tool, selected, lane, choked = 0 }: { line: PackLine; take: Take; edit: LineEdit; pps: number; tool: 'select' | 'env'; selected: boolean; lane: number; choked?: number }) {
   const updateLine = useStore((s) => s.updateLine)
   const commit = useStore((s) => s.commitHistory)
   const selectLine = useStore((s) => s.selectLine)
@@ -210,6 +210,13 @@ function TakeClip({ line, take, edit, pps, tool, selected, lane }: { line: PackL
         onCommit={commit}
         onChange={(env) => updateLine(line.id, { envelope: env }, { history: false })}
       />
+      {choked > 0.005 && (
+        <div
+          className="pointer-events-none absolute top-0 right-0 h-full bg-ink-950/60"
+          style={{ width: Math.min(len, choked) * pps, backgroundImage: 'repeating-linear-gradient(135deg, #ff3b3055 0 3px, transparent 3px 7px)' }}
+          title="Not played: this character’s next line starts here"
+        />
+      )}
       <span className="pointer-events-none absolute top-0.5 left-1.5 truncate text-[10px] font-semibold text-ink-100/90" style={{ maxWidth: len * pps - 8 }}>
         {line.caption}
       </span>
@@ -282,6 +289,12 @@ export default function Timeline() {
   const [tool, setTool] = useState<'select' | 'env'>('select')
   const scroller = useRef<HTMLDivElement>(null)
   const takeById = useMemo(() => new Map(takes.map((x) => [x.id, x])), [takes])
+  // tails the mixer cuts because the same character's next line starts there (shown hatched)
+  const choked = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const c of planClips(pack, project, takes, { from: 0, useTakes: true })) if (c.choked) m.set(c.lineId, c.choked)
+    return m
+  }, [pack, project, takes])
   const tracks = useMemo(() => {
     const names = pack.characters.length ? pack.characters : ['Voices']
     return names.map((n) => ({ name: n, lines: pack.lines.filter((l) => (pack.characters.length ? l.characters[0] === n : true)) }))
@@ -380,7 +393,7 @@ export default function Timeline() {
               const e = editFor(project, l.id)
               const tk = e.activeTakeId ? takeById.get(e.activeTakeId) : undefined
               const a = tk ? l.start + e.offset + e.trimIn : l.start
-              const z = tk ? a + Math.max(0.02, tk.duration - e.trimIn - e.trimOut) : l.start + l.duration
+              const z = tk ? a + Math.max(0.02, tk.duration - e.trimIn - e.trimOut) - (choked.get(l.id) ?? 0) : l.start + l.duration
               return { l, e, tk, a, z }
             })
             const laneEnds: number[] = []
@@ -404,7 +417,7 @@ export default function Timeline() {
                 <div className="relative flex-1" onPointerDown={seekFromEvent}>
                   {spans.map(({ l, e, tk }) =>
                     tk ? (
-                      <TakeClip key={l.id} line={l} take={tk} edit={e} pps={pps} tool={tool} selected={selected === l.id} lane={lanes.get(l.id) ?? 0} />
+                      <TakeClip key={l.id} line={l} take={tk} edit={e} pps={pps} tool={tool} selected={selected === l.id} lane={lanes.get(l.id) ?? 0} choked={choked.get(l.id) ?? 0} />
                     ) : (
                       <GhostClip key={l.id} line={l} pps={pps} selected={selected === l.id} lane={lanes.get(l.id) ?? 0} />
                     ),

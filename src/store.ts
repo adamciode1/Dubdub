@@ -24,6 +24,9 @@ export interface Settings {
   playerName: string
   mic: MicSettings
   loopRecord: boolean
+  quietWhileRecording: boolean
+  removeBleed: boolean
+  cleanTakes: boolean
 }
 
 const SETTINGS_KEY = 'dubdub.settings.v1'
@@ -42,6 +45,9 @@ const defaultSettings: Settings = {
   playerName: '',
   mic: defaultMic,
   loopRecord: false,
+  quietWhileRecording: true,
+  removeBleed: true,
+  cleanTakes: true,
 }
 const loadSettings = (): Settings => {
   try {

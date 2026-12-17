@@ -9,7 +9,7 @@ import { useStore } from '../store'
 import { getFile, putFile, putTake, getPack } from './db'
 import { engine } from './engine'
 import { forgetBuffer } from './audio'
-import type { Pack, Take } from './types'
+import type { LineEdit, Pack, Take } from './types'
 
 export interface PartyPlayer {
   id: string
@@ -19,6 +19,8 @@ export interface PartyPlayer {
   assigned: number
   host: boolean
   ready: boolean
+  /** clicked "I'm finished"; when every player has, the premiere starts by itself */
+  finished?: boolean
 }
 
 export interface PartyPackRef {
@@ -35,6 +37,7 @@ type Status = 'idle' | 'connecting' | 'lobby' | 'recording' | 'premiere' | 'voti
 interface SharedTake {
   take: Take
   wav: ArrayBuffer
+  edit?: Partial<LineEdit>
 }
 
 type Msg =
@@ -42,7 +45,9 @@ type Msg =
   | { t: 'state'; players: PartyPlayer[]; pack: PartyPackRef | null; status: Status; votes: Record<string, string> }
   | { t: 'roles'; roles: string[] }
   | { t: 'progress'; done: number; assigned: number; ready: boolean }
-  | { t: 'take'; take: Take; wav: ArrayBuffer }
+  | { t: 'take'; take: Take; wav: ArrayBuffer; edit?: Partial<LineEdit> }
+  | { t: 'edit'; lineId: string; edit: Partial<LineEdit> }
+  | { t: 'finish'; done: boolean }
   | { t: 'premiere'; at: number }
   | { t: 'reaction'; emoji: string; from: string }
   | { t: 'vote'; for: string }
@@ -95,22 +100,46 @@ function packRef(p: Pack): PartyPackRef {
 }
 
 // ---------- helpers both sides ----------
-function myRoles() {
-  return get().players.find((p) => p.id === get().meId)?.roles ?? []
+/**
+ * Every line has exactly one owner: the player holding the first claimed character of that line, in the
+ * line's own character order. A two-character line is therefore recorded once, never by both players
+ * (otherwise the last take to arrive silently replaced the other player's).
+ */
+export function lineOwners(pack: Pack, players: PartyPlayer[]) {
+  const byRole = new Map<string, string>()
+  for (const p of players) for (const r of p.roles) byRole.set(r, p.id)
+  const owners = new Map<string, string>()
+  for (const l of pack.lines) {
+    const chars = l.characters.length ? l.characters : ['Other']
+    const c = chars.find((x) => byRole.has(x))
+    if (c) owners.set(l.id, byRole.get(c)!)
+  }
+  return owners
 }
 
-export function assignedLines(pack: Pack, roles: string[]) {
-  return new Set(pack.lines.filter((l) => l.characters.some((c) => roles.includes(c)) || (!l.characters.length && roles.includes('Other'))).map((l) => l.id))
+export function assignedLines(pack: Pack, playerId: string, players: PartyPlayer[]) {
+  const owners = lineOwners(pack, players)
+  return new Set(pack.lines.filter((l) => owners.get(l.id) === playerId).map((l) => l.id))
 }
 
 function applyPartyLines() {
   const s = useStore.getState()
   const pk = get().pack
   if (!pk || s.pack?.id !== pk.packId || get().status === 'idle') return s.setPartyLines(null)
-  s.setPartyLines(assignedLines(s.pack, myRoles()))
+  s.setPartyLines(assignedLines(s.pack, get().meId, get().players))
 }
 
-async function receiveTake(take: Take, wav: ArrayBuffer) {
+/** The fields of a line's edit that define how a take sounds and where it sits in the scene. */
+const SHARED_EDIT: (keyof LineEdit)[] = ['activeTakeId', 'offset', 'trimIn', 'trimOut', 'gainDb', 'fadeIn', 'fadeOut', 'envelope', 'fx', 'muted', 'pan']
+const pickEdit = (e: Partial<LineEdit> | undefined) => {
+  const o: Partial<LineEdit> = {}
+  if (e) for (const k of SHARED_EDIT) if (e[k] !== undefined) (o as Record<string, unknown>)[k] = e[k]
+  return o
+}
+
+const isMine = (lineId: string) => !!useStore.getState().partyLines?.has(lineId)
+
+async function receiveTake(take: Take, wav: ArrayBuffer, edit?: Partial<LineEdit>) {
   const key = `take/${take.packId}/${take.id}.wav`
   await putFile(key, new Blob([wav], { type: 'audio/wav' }))
   forgetBuffer(key)
@@ -119,8 +148,16 @@ async function receiveTake(take: Take, wav: ArrayBuffer) {
   const s = useStore.getState()
   if (s.pack?.id === take.packId) {
     useStore.setState({ takes: [...s.takes.filter((x) => x.id !== t.id), t] })
-    s.updateLine(t.lineId, { activeTakeId: t.id }, { history: false })
+    // The take arrives with its owner's placement (offset, trims, gain…). Without it the clip played
+    // 0.5 s late with its pre-roll head and post-roll tail, i.e. with the scene bleed still in it.
+    if (!isMine(t.lineId)) s.updateLine(t.lineId, { ...pickEdit(edit), activeTakeId: t.id }, { history: false })
   }
+}
+
+function receiveEdit(lineId: string, edit: Partial<LineEdit>) {
+  const s = useStore.getState()
+  if (!s.pack?.lines.some((l) => l.id === lineId) || isMine(lineId)) return
+  s.updateLine(lineId, pickEdit(edit), { history: false })
 }
 
 let progressTimer: ReturnType<typeof setTimeout> | undefined
@@ -134,7 +171,7 @@ function reportProgressNow() {
   let done = 0
   let assigned = 0
   if (pk && s.pack?.id === pk.packId) {
-    const mine = assignedLines(s.pack, myRoles())
+    const mine = assignedLines(s.pack, get().meId, get().players)
     assigned = mine.size
     done = [...mine].filter((id) => s.project?.lines[id]?.activeTakeId).length
   }
@@ -170,7 +207,7 @@ function hostHandle(conn: DataConnection, m: Msg) {
       const exists = get().players.some((p) => p.id === m.id)
       set({ players: exists ? get().players.map((p) => (p.id === m.id ? { ...p, name: m.name } : p)) : [...get().players, { id: m.id, name: m.name, roles: [], done: 0, assigned: 0, host: false, ready: false }] })
       pushState()
-      for (const st of sharedTakes.values()) conn.send({ t: 'take', take: st.take, wav: st.wav } satisfies Msg)
+      for (const st of sharedTakes.values()) conn.send({ t: 'take', take: st.take, wav: st.wav, edit: st.edit } satisfies Msg)
       break
     }
     case 'roles': {
@@ -182,9 +219,20 @@ function hostHandle(conn: DataConnection, m: Msg) {
       updatePlayer(pid, { done: m.done, assigned: m.assigned, ready: m.ready })
       break
     case 'take':
-      sharedTakes.set(m.take.lineId, { take: m.take, wav: m.wav })
+      sharedTakes.set(m.take.lineId, { take: m.take, wav: m.wav, edit: m.edit })
       broadcast(m, pid)
-      receiveTake(m.take, m.wav).then(reportProgress)
+      receiveTake(m.take, m.wav, m.edit).then(reportProgress)
+      break
+    case 'edit': {
+      const st = sharedTakes.get(m.lineId)
+      if (st) st.edit = { ...st.edit, ...m.edit }
+      broadcast(m, pid)
+      receiveEdit(m.lineId, m.edit)
+      break
+    }
+    case 'finish':
+      updatePlayer(pid, { finished: m.done })
+      maybeAutoPremiere()
       break
     case 'reaction':
       broadcast(m, pid)
@@ -224,6 +272,7 @@ export async function createRoom(name: string, pack: Pack) {
           conns.delete(id)
           set({ players: get().players.filter((p) => p.id !== id) })
           pushState()
+          maybeAutoPremiere() // the one player everybody was waiting for may have left
         })
       })
       peer.on('disconnected', () => peer?.reconnect())
@@ -340,8 +389,11 @@ async function guestHandle(m: Msg) {
       break
     }
     case 'take':
-      await receiveTake(m.take, m.wav)
+      await receiveTake(m.take, m.wav, m.edit)
       reportProgress()
+      break
+    case 'edit':
+      receiveEdit(m.lineId, m.edit)
       break
     case 'premiere':
       startPremiereAt(m.at - get().clockOffset)
@@ -393,7 +445,12 @@ export function setMyRoles(roles: string[]) {
 
 export function hostSetStatus(status: Status) {
   if (!get().isHost) return
-  set({ status, ...(status === 'voting' ? { votes: {} } : {}) })
+  const reset = status === 'lobby' || status === 'recording'
+  set({
+    status,
+    ...(status === 'voting' ? { votes: {} } : {}),
+    ...(reset ? { players: get().players.map((p) => ({ ...p, finished: false })) } : {}),
+  })
   pushState()
   if (status === 'voting' || status === 'lobby') useStore.getState().go('party')
   applyPartyLines()
@@ -402,7 +459,7 @@ export function hostSetStatus(status: Status) {
 export function hostChangePack(p: Pack) {
   if (!get().isHost) return
   sharedTakes.clear()
-  set({ pack: packRef(p), players: get().players.map((x) => ({ ...x, roles: [], done: 0 })) })
+  set({ pack: packRef(p), players: get().players.map((x) => ({ ...x, roles: [], done: 0, finished: false })) })
   pushState()
   applyPartyLines()
 }
@@ -429,6 +486,30 @@ export function vote(forId: string) {
     send({ t: 'vote', for: forId })
     set({ votes: { ...get().votes, [get().meId]: forId } })
   }
+}
+
+/** "I'm finished" (or "not yet"). When every player in the room is finished, the host starts the premiere. */
+export function setFinished(done: boolean) {
+  flushEdits()
+  if (get().isHost) {
+    updatePlayer(get().meId, { finished: done })
+    maybeAutoPremiere()
+  } else {
+    send({ t: 'finish', done })
+    set({ players: get().players.map((p) => (p.id === get().meId ? { ...p, finished: done } : p)) })
+  }
+}
+
+let autoTimer: ReturnType<typeof setTimeout> | undefined
+function maybeAutoPremiere() {
+  if (!get().isHost || get().status !== 'recording') return
+  const ps = get().players
+  if (!ps.length || !ps.every((p) => p.finished)) return
+  // small grace period: takes/edits sent just before "finish" are still being written on the other devices
+  clearTimeout(autoTimer)
+  autoTimer = setTimeout(() => {
+    if (get().status === 'recording' && get().players.every((p) => p.finished)) hostPremiere()
+  }, 600)
 }
 
 export function hostPremiere() {
@@ -461,6 +542,7 @@ export async function leaveRoom() {
   peer?.destroy()
   peer = null
   sharedTakes.clear()
+  sentEdits.clear()
   set({ status: 'idle', code: '', isHost: false, players: [], pack: null, votes: {}, premiereAt: null })
   useStore.getState().setPartyLines(null)
 }
@@ -475,16 +557,49 @@ window.addEventListener('dubdub:take', async (e) => {
   const wav = await blob.arrayBuffer()
   const me = get().players.find((p) => p.id === get().meId)?.name
   const t: Take = { ...take, player: me }
+  // the Studio applies the take's edit right after this event: read it on the next tick
+  await new Promise((r) => setTimeout(r, 0))
+  const edit = pickEdit(useStore.getState().project?.lines[take.lineId])
+  if (edit.activeTakeId !== take.id) edit.activeTakeId = take.id
+  sentEdits.set(take.lineId, JSON.stringify(edit))
   if (get().isHost) {
-    sharedTakes.set(take.lineId, { take: t, wav })
-    broadcast({ t: 'take', take: t, wav })
-  } else send({ t: 'take', take: t, wav })
+    sharedTakes.set(take.lineId, { take: t, wav, edit })
+    broadcast({ t: 'take', take: t, wav, edit })
+  } else send({ t: 'take', take: t, wav, edit })
   setTimeout(reportProgress, 100)
 })
+
+// Share later edits of my own lines (nudges, trims, gain, FX, choosing another take) with the room.
+const sentEdits = new Map<string, string>()
+let editTimer: ReturnType<typeof setTimeout> | undefined
+function flushEdits() {
+  clearTimeout(editTimer)
+  const s = useStore.getState()
+  const mine = s.partyLines
+  if (!mine || !s.project || get().status === 'idle') return
+  for (const id of mine) {
+    const e = s.project.lines[id]
+    if (!e?.activeTakeId) continue
+    const edit = pickEdit(e)
+    const j = JSON.stringify(edit)
+    if (sentEdits.get(id) === j) continue
+    sentEdits.set(id, j)
+    const m: Msg = { t: 'edit', lineId: id, edit }
+    if (get().isHost) {
+      const st = sharedTakes.get(id)
+      if (st) st.edit = edit
+      broadcast(m)
+    } else send(m)
+  }
+}
 
 // Keep progress fresh when the user changes active takes manually.
 useStore.subscribe((s, prev) => {
   if (get().status === 'idle') return
   if (s.project !== prev.project || s.packs !== prev.packs) reportProgress()
+  if (s.project !== prev.project && s.partyLines) {
+    clearTimeout(editTimer)
+    editTimer = setTimeout(flushEdits, 400)
+  }
   if (s.pack?.id !== prev.pack?.id) applyPartyLines()
 })

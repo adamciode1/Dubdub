@@ -83,6 +83,9 @@ export default function SettingsPanel() {
         <Slider label="Post-roll" min={0} max={4} step={0.25} value={s.postroll} onChange={(v) => set({ postroll: v })} format={(v) => `${v}s`} />
         <Toggle label="3 beeps before the line" checked={s.beeps} onChange={(v) => set({ beeps: v })} />
         <Toggle label="Guide (original) in headphones" hint="Plays the original line quietly while you record" checked={s.guideInEar} onChange={(v) => set({ guideInEar: v })} />
+        <Toggle label="Quiet the scene while I speak" hint="Mutes other voices and lowers the music during your line, so your mic doesn't pick them up" checked={s.quietWhileRecording} onChange={(v) => set({ quietWhileRecording: v })} />
+        <Toggle label="Remove scene bleed" hint="On speakers, learns the echo during the pre-roll and subtracts the scene from your take" checked={s.removeBleed} onChange={(v) => set({ removeBleed: v })} />
+        <Toggle label="Clean up takes" hint="Lowers room noise between your words" checked={s.cleanTakes} onChange={(v) => set({ cleanTakes: v })} />
         <Toggle label="Loop record (cycle takes)" checked={s.loopRecord} onChange={(v) => set({ loopRecord: v })} />
         <Toggle label="Auto-trim silence" checked={s.autoTrim} onChange={(v) => set({ autoTrim: v })} />
         <Toggle label="Match original loudness" hint="Sets each new take's volume to the original actor's level" checked={s.matchLevel} onChange={(v) => set({ matchLevel: v })} />

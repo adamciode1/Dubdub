@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Ear, Mic, Play, Square, Clapperboard, SlidersHorizontal, ListMusic, PanelBottomOpen, PanelBottomClose, Upload, Keyboard, Users } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Ear, Mic, Play, Square, Clapperboard, SlidersHorizontal, ListMusic, PanelBottomOpen, PanelBottomClose, Upload, Keyboard, Users, Flag } from 'lucide-react'
 import { useStore, currentLine } from '../store'
 import { engine } from '../lib/engine'
 import { mic } from '../lib/recorder'
@@ -18,6 +18,8 @@ import Timeline from '../components/studio/Timeline'
 import WatchDialog from '../components/studio/WatchDialog'
 import { Button, Empty, Kbd, Modal, Progress } from '../components/ui'
 import type { Take } from '../lib/types'
+import { useParty, setFinished } from '../lib/party'
+import { backingVoices } from '../lib/backingVoice'
 
 function PackPicker() {
   const packs = useStore((s) => s.packs)
@@ -41,6 +43,8 @@ function PackPicker() {
     </div>
   )
 }
+
+let bleedWarned = false
 
 const SHORTCUTS: [string, string][] = [
   ['R', 'Record / stop'],
@@ -76,6 +80,8 @@ function StudioInner() {
   const party = useStore((s) => s.partyLines)
   const filter = useStore((s) => s.characterFilter)
   const go = useStore((s) => s.go)
+  const partyStatus = useParty((s) => s.status)
+  const meFinished = useParty((s) => !!s.players.find((p) => p.id === s.meId)?.finished)
   const [tab, setTab] = useState<'takes' | 'settings'>('takes')
   const [watch, setWatch] = useState(false)
   const [keys, setKeys] = useState(false)
@@ -92,6 +98,11 @@ function StudioInner() {
     engine.masterDb = project?.masterDb ?? 0
   }, [project?.masterDb])
   useEffect(() => () => engine.stop(), [])
+  // find original dialogue baked into the backing track in the background (cached per pack)
+  useEffect(() => {
+    const id = setTimeout(() => backingVoices(pack).catch(() => {}), 1500)
+    return () => clearTimeout(id)
+  }, [pack])
   // party mode: jump to my first line (prefer an unrecorded one)
   useEffect(() => {
     if (!party || party.has(line.id)) return
@@ -141,14 +152,22 @@ function StudioInner() {
         beeps: st.settings.beeps,
         guideInEar: st.settings.guideInEar,
         latencyMs: st.settings.latencyMs,
+        quietOthers: st.settings.quietWhileRecording,
+        removeBleed: st.settings.removeBleed,
       })
       if (!r) break
-      const { take, edit } = await makeTake(st.pack!.id, ln, r, {
+      const { take, edit, voiced } = await makeTake(st.pack!.id, ln, r, {
         autoTrim: st.settings.autoTrim,
         autoAlign: st.settings.autoAlign,
         matchLevel: st.settings.matchLevel,
         player: st.settings.playerName || undefined,
+        cleanUp: st.settings.cleanTakes,
       })
+      if (!voiced) notify('No voice detected in that take. Check the mic level in “Mic & record”.', 'error')
+      else if (r.bleed?.applied && r.bleed.bleedDb > -35 && !bleedWarned) {
+        bleedWarned = true
+        notify(`Your mic heard the scene (speakers?). Removed ${Math.round(r.bleed.reductionDb)} dB of it. Headphones give the cleanest takes.`)
+      }
       await addTake(take, false)
       updateLine(ln.id, edit)
       window.dispatchEvent(new CustomEvent<Take>('dubdub:take', { detail: take }))
@@ -262,6 +281,15 @@ function StudioInner() {
             {party && (
               <button onClick={() => go('party')} className="flex items-center gap-1 rounded-full bg-amber/15 px-2 py-0.5 font-semibold text-amber">
                 <Users size={11} /> Party mode · {party.size} lines are yours
+              </button>
+            )}
+            {party && partyStatus === 'recording' && (
+              <button
+                onClick={() => setFinished(!meFinished)}
+                className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${meFinished ? 'bg-take/15 text-take' : 'bg-ink-700 text-ink-100 hover:bg-ink-600'}`}
+                title="When everyone in the room is finished, the premiere starts"
+              >
+                <Flag size={11} /> {meFinished ? 'Finished ✓' : "I'm finished"}
               </button>
             )}
           </div>
