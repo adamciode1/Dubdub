@@ -6,7 +6,7 @@
  * (those become an "Other" role). A ZIP with no dub lines -> lines = 0 (not a dub pack).
  */
 import { normalizeEntries, parsePack } from './packFormat'
-import { listZip, readEntries } from './zipRange'
+import { listZip, readEntries, UnsupportedZip } from './zipRange'
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -14,17 +14,43 @@ export interface PackRoles {
   lines: number
   roles: number
   chars: string[]
+  /** why the importer can't open this file: 'rar' | 'lzma' | 'unavailable' | 'not-zip' | ... */
+  unimportable?: string
+}
+
+/** Identify files the importer can't open from their first bytes. */
+export function sniffArchive(head: Uint8Array): string | null {
+  const s = new TextDecoder('latin1').decode(head.subarray(0, 16))
+  if (s.startsWith('PK')) return null
+  if (s.startsWith('Rar!')) return 'rar'
+  if (s.startsWith('7z\xBC\xAF')) return '7z'
+  if (/^\s*<(!doctype|html)/i.test(s)) return 'unavailable'
+  return 'not-zip'
 }
 
 const isLineMeta = (n: string) => /\.(ini|txt)$/i.test(n)
 
 export async function rolesOfZip(f: Fetcher, url: string, size: number, ua?: string): Promise<PackRoles> {
-  const list = await listZip(f, url, size, ua)
+  const none = (why: string): PackRoles => ({ lines: 0, roles: 0, chars: [], unimportable: why })
+  let list
+  try {
+    list = await listZip(f, url, size, ua)
+  } catch (e) {
+    if (!/not a zip/.test((e as Error).message)) throw e
+    const r = await f(url, { headers: { Range: 'bytes=0-15', ...(ua ? { 'User-Agent': ua } : {}) } })
+    return none(sniffArchive(new Uint8Array(await r.arrayBuffer())) ?? 'not-zip')
+  }
   const files = list.filter((e) => !e.name.endsWith('/'))
   // Every text file the parser might read (line meta + _pack_info); everything else is a placeholder,
   // which is all the parser needs to resolve audio/image paths.
   const wanted = files.filter((e) => isLineMeta(e.name) && e.size < 256 * 1024)
-  const data = await readEntries(f, url, wanted, ua)
+  let data
+  try {
+    data = await readEntries(f, url, wanted, ua)
+  } catch (e) {
+    if (e instanceof UnsupportedZip) return none(e.message)
+    throw e
+  }
   const entries: Record<string, Uint8Array> = {}
   for (const e of files) entries[e.name] = data.get(e.name) ?? new Uint8Array(0)
   const parsed = parsePack(normalizeEntries(entries), 'x')

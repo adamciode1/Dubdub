@@ -1,4 +1,4 @@
-# Keeps public/roles-index.json (role counts for every GameBanana dub pack) up to date.
+# Keeps data/roles-index.json + public/roles-index.json (role counts for every GameBanana dub pack) up to date.
 # Incremental: only packs added or changed since the last run are scanned. Runs from the default branch.
 name: Refresh roles index
 on:
@@ -26,5 +26,5 @@ jobs:
         run: |
           git config user.name "dubdub-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/roles-index.json
+          git add public/roles-index.json data/roles-index.json
           if git diff --cached --quiet; then echo "no changes"; else git commit -m "Refresh roles index [skip ci]" && git push; fi

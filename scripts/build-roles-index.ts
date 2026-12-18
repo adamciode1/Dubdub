@@ -8,12 +8,16 @@
  *
  * Behind an HTTP proxy run with NODE_USE_ENV_PROXY=1.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { rolesOfZip } from '../src/lib/packRoles'
 
 const API = 'https://gamebanana.com/apiv11'
 const CAT = 44064
-const OUT = process.env.OUT || 'public/roles-index.json'
+const OUT = process.env.OUT || 'data/roles-index.json' // full index (incremental state, audits)
+const CLIENT_OUT = process.env.CLIENT_OUT || 'public/roles-index.json' // compact copy the browser loads
+const IMG_BASE = 'https://images.gamebanana.com/img/ss/mods/'
+const SAVE_EVERY = Number(process.env.SAVE_EVERY ?? 500)
+const CLIENT_COLS = ['i', 'n', 's', 'a', 'm', 'v', 'x', 't', 'au', 'f', 'z', 'ln', 'r', 'd', 'l', 'e', 'u'] as const
 const UA = 'DubDub-indexer/1.0 (+https://github.com/adamciode1/Dubdub)'
 const CONC = Number(process.env.CONCURRENCY || 12)
 const LIMIT = Number(process.env.LIMIT || 0)
@@ -37,6 +41,7 @@ export interface IndexItem {
   d?: number // downloads
   l?: number // likes
   e?: string // error (scan failed, will be retried)
+  u?: string // can't be imported (rar, lzma, unavailable...): ln = 0, never retried
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -129,14 +134,15 @@ async function scan(r: Rec): Promise<IndexItem> {
     base.z = zip._nFilesize
     const head = await tfetch(`https://gamebanana.com/dl/${zip._idRow}`, { method: 'HEAD', redirect: 'follow', headers: { 'User-Agent': UA } })
     const size = Number(head.headers.get("content-length")) || zip._nFilesize
-    const pr = await withTimeout(rolesOfZip(tfetch, head.url, size, UA), 120_000)
-    return { ...base, ln: pr.lines, r: pr.roles, c: pr.chars }
+    const pr = await withTimeout(rolesOfZip(tfetch, head.url, size, UA), Number(process.env.SCAN_TIMEOUT || 120_000))
+    return { ...base, ln: pr.lines, r: pr.roles, c: pr.chars, ...(pr.unimportable ? { u: pr.unimportable } : {}) }
   } catch (e) {
     return { ...base, e: String((e as Error).message ?? e).slice(0, 120) }
   }
 }
 
 async function main() {
+  mkdirSync('data', { recursive: true })
   const prev = new Map<number, IndexItem>()
   if (existsSync(OUT) && !process.env.FULL)
     for (const it of (JSON.parse(readFileSync(OUT, 'utf8')) as { items: IndexItem[] }).items) prev.set(it.i, it)
@@ -150,7 +156,11 @@ async function main() {
   let n = 0
   const save = () => {
     const items = recs.map((r) => done.get(r._idRow) ?? prev.get(r._idRow)).filter(Boolean) as IndexItem[]
-    writeFileSync(OUT, JSON.stringify({ builtAt: Math.floor(Date.now() / 1000), category: CAT, count: items.length, items }))
+    const builtAt = Math.floor(Date.now() / 1000)
+    writeFileSync(OUT, JSON.stringify({ builtAt, category: CAT, count: items.length, items }))
+    // compact client copy: column arrays, image base stripped, no character names (~4x smaller gzipped)
+    const rows = items.map((x) => CLIENT_COLS.map((k) => (k === 't' && x.t.startsWith(IMG_BASE) ? x.t.slice(IMG_BASE.length) : (x[k] ?? null))))
+    writeFileSync(CLIENT_OUT, JSON.stringify({ builtAt, category: CAT, imgBase: IMG_BASE, cols: CLIENT_COLS, rows }))
   }
   let next = 0
   await Promise.all(
@@ -162,7 +172,7 @@ async function main() {
         done.set(r._idRow, it.e && prev.get(r._idRow) && !prev.get(r._idRow)!.e ? { ...prev.get(r._idRow)!, m: -1 } : it)
         if (++n % 25 === 0) {
           process.stderr.write(`\rscanned ${n}/${todo.length}`)
-          if (n % 500 === 0) save()
+          if (n % SAVE_EVERY === 0) save()
         }
       }
     }),

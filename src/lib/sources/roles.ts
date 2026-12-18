@@ -31,13 +31,27 @@ export interface IndexItem {
   d?: number
   l?: number
   e?: string
+  u?: string
 }
 
 let indexP: Promise<{ builtAt: number; items: Map<number, IndexItem> }> | null = null
 export function loadRolesIndex() {
   return (indexP ??= fetch('/roles-index.json')
     .then((r) => (r.ok ? r.json() : { builtAt: 0, items: [] }))
-    .then((d: { builtAt: number; items: IndexItem[] }) => ({ builtAt: d.builtAt, items: new Map(d.items.map((x) => [x.i, x])) }))
+    .then((d: { builtAt: number; imgBase?: string; cols?: string[]; rows?: unknown[][]; items?: IndexItem[] }) => {
+      // compact format: column arrays (see scripts/build-roles-index.ts); plain `items` also accepted
+      const items: IndexItem[] =
+        d.items ??
+        (d.rows ?? []).map((row) => {
+          const o: Record<string, unknown> = {}
+          d.cols!.forEach((k, j) => {
+            if (row[j] !== null && row[j] !== undefined) o[k] = row[j]
+          })
+          if (o.t && d.imgBase && !String(o.t).startsWith('http')) o.t = d.imgBase + o.t
+          return o as unknown as IndexItem
+        })
+      return { builtAt: d.builtAt, items: new Map(items.map((x) => [x.i, x])) }
+    })
     .catch(() => ({ builtAt: 0, items: new Map<number, IndexItem>() })))
 }
 
@@ -48,8 +62,8 @@ export function liveRoles(base: IndexItem): Promise<IndexItem | null> {
   if (!p) {
     p = fetch(`/api/roles?mod=${base.i}&m=${base.m}`)
       .then((r) => r.json())
-      .then((d: { r?: number; ln?: number; c?: string[]; f?: number; z?: number; error?: string }) =>
-        d.error || d.r === undefined ? null : { ...base, r: d.r, ln: d.ln, c: d.c, f: d.f, z: d.z, e: undefined },
+      .then((d: { r?: number; ln?: number; c?: string[]; f?: number; z?: number; u?: string; error?: string }) =>
+        d.error || d.r === undefined ? null : { ...base, r: d.r, ln: d.ln, c: d.c, f: d.f, z: d.z, u: d.u, e: undefined },
       )
       .catch(() => null)
     p.then((v) => !v && live.delete(base.i))
@@ -91,13 +105,25 @@ const fromRec = (r: GbRec): IndexItem => {
   }
 }
 
-let resolved: Promise<Map<number, IndexItem>> | null = null
-/** Full, up-to-date role table: index + newer packs + retried failures. */
-export function allRoles(onProgress?: (done: number, total: number) => void) {
-  return (resolved ??= (async () => {
-    const { builtAt, items } = await loadRolesIndex()
-    const all = new Map(items)
-    // packs added or updated since the index was built (newest-first listing)
+// The live role table: index rows, upgraded in place as /api/roles resolves newer or failed packs.
+let table: Map<number, IndexItem> | null = null
+let refreshing: Promise<void> | null = null
+let refreshed = false
+
+async function baseTable() {
+  if (!table) table = new Map((await loadRolesIndex()).items)
+  return table
+}
+
+/**
+ * Resolve packs the index doesn't cover yet (added/changed since it was built, or failed scans).
+ * Runs once per session in the background; results are merged into the table as they arrive.
+ */
+export function refreshLive(onProgress?: (done: number, total: number) => void): Promise<void> {
+  if (refreshed) return Promise.resolve()
+  return (refreshing ??= (async () => {
+    const { builtAt } = await loadRolesIndex()
+    const all = await baseTable()
     const fresh: IndexItem[] = []
     for (let page = 1; page < 40; page++) {
       const d = await gbJson<{ _aRecords: GbRec[] }>(
@@ -120,11 +146,16 @@ export function allRoles(onProgress?: (done: number, total: number) => void) {
       else if (!all.has(base.i)) all.set(base.i, { ...base, e: 'unresolved' })
       onProgress?.(++done, todo.length)
     })
-    return all
-  })().catch((e) => {
-    resolved = null
-    throw e
+    refreshed = true
+  })().finally(() => {
+    refreshing = null
   }))
+}
+
+/** Back-compat: the full, up-to-date table (waits for the live refresh). */
+export async function allRoles(onProgress?: (done: number, total: number) => void) {
+  await refreshLive(onProgress)
+  return baseTable()
 }
 
 export function toCatalogItem(x: IndexItem): CatalogItem {
@@ -146,8 +177,9 @@ export function toCatalogItem(x: IndexItem): CatalogItem {
 }
 
 /** Search the role table (GameBanana source). */
-export async function searchByRoles(q: CatalogQuery & { roles: RoleBucket }, onProgress?: (d: number, t: number) => void): Promise<CatalogPage & { unresolved: number }> {
-  const all = await allRoles(onProgress)
+/** Search the role table as it is right now (call refreshLive() to fold in newer/failed packs). */
+export async function searchByRoles(q: CatalogQuery & { roles: RoleBucket }): Promise<CatalogPage & { unresolved: number; complete: boolean }> {
+  const all = await baseTable()
   const words = (q.query ?? '').toLowerCase().split(/\s+/).filter(Boolean)
   let list = [...all.values()].filter((x) => (x.ln ?? 0) > 0 && x.r !== undefined && !x.e && inBucket(x.r, q.roles))
   if (q.category && q.category !== String(DUB_ROOT_CATEGORY)) list = list.filter((x) => String(x.s) === q.category)
@@ -167,21 +199,24 @@ export async function searchByRoles(q: CatalogQuery & { roles: RoleBucket }, onP
     total: list.length,
     hasMore: page * per < list.length,
     unresolved: [...all.values()].filter((x) => x.e).length,
+    complete: refreshed,
   }
 }
 
 /** Filter an arbitrary list of GameBanana mod ids (curated source) by role bucket. */
 export async function rolesOfMods(ids: number[]) {
-  const all = await allRoles()
+  const all = await baseTable()
   const out = new Map<number, number>()
   const missing: IndexItem[] = []
   for (const id of ids) {
     const x = all.get(id)
-    if (x && x.r !== undefined && !x.e && (x.ln ?? 0) > 0) out.set(id, x.r)
-    else if (!x) missing.push({ i: id, n: '', s: 0, a: 0, m: 0, v: 0, x: 0, t: '', au: '' })
+    if (x && x.r !== undefined && !x.e) {
+      if ((x.ln ?? 0) > 0) out.set(id, x.r)
+    } else missing.push(x ?? { i: id, n: '', s: 0, a: 0, m: 0, v: 0, x: 0, t: '', au: '' })
   }
   await pool(missing, 6, async (b) => {
     const v = await liveRoles(b)
+    if (v) all.set(v.i, v)
     if (v && (v.ln ?? 0) > 0 && v.r !== undefined) out.set(id(v), v.r)
   })
   return out

@@ -1,6 +1,6 @@
 /**
  * Index exactness: download packs in full, parse them exactly like the importer does after a normal
- * import, and compare roles + character names with public/roles-index.json.
+ * import, and compare roles + character names with data/roles-index.json.
  *   NODE_USE_ENV_PROXY=1 SAMPLE=40 npx tsx tests/audit/roles-exactness.ts [dir with p<fileId>/x unzipped packs]
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
@@ -10,7 +10,7 @@ import { normalizeEntries, parsePack } from '../../src/lib/packFormat'
 import { summarize } from '../../src/lib/packRoles'
 
 interface Item { i: number; n: string; f?: number; z?: number; ln?: number; r?: number; c?: string[]; e?: string }
-const idx = JSON.parse(readFileSync('public/roles-index.json', 'utf8')) as { items: Item[] }
+const idx = JSON.parse(readFileSync('data/roles-index.json', 'utf8')) as { items: Item[] }
 const byFile = new Map(idx.items.filter((x) => x.f).map((x) => [x.f!, x]))
 const SAMPLE = Number(process.env.SAMPLE || 40)
 const MAXMB = Number(process.env.MAXMB || 120)

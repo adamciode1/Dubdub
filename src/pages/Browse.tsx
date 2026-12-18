@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Search, Download, ExternalLink, Eye, Heart, Loader2, Check, ShieldCheck, EyeOff, Mic, Users } from 'lucide-react'
 import { useStore } from '../store'
 import { SOURCES, gbThumb } from '../lib/sources'
-import { ROLE_BUCKETS, loadRolesIndex, searchByRoles, type RoleBucket } from '../lib/sources/roles'
+import { ROLE_BUCKETS, loadRolesIndex, refreshLive, searchByRoles, type RoleBucket } from '../lib/sources/roles'
 import type { CatalogDetail, CatalogItem, CatalogQuery } from '../lib/sources/types'
 import { useDebounced } from '../lib/hooks'
 import { Button, Modal } from '../components/ui'
@@ -70,13 +70,27 @@ export default function Browse() {
   useEffect(() => {
     loadRolesIndex().then((d) => setRoleIndex(d.items))
   }, [])
+  // when a role filter is used, fold in packs newer than the index (or whose scan failed) in the background,
+  // then refresh the list once
+  const [liveTick, setLiveTick] = useState(0)
+  useEffect(() => {
+    if (!roleF) return
+    let alive = true
+    refreshLive((done, total) => alive && setChecking(total && done < total ? { done, total } : null)).then(() => {
+      if (!alive) return
+      setChecking(null)
+      setLiveTick((t) => t + 1)
+    })
+    return () => {
+      alive = false
+    }
+  }, [roleF])
   // one search function for both modes: role filter -> role table, otherwise the live source
   const runSearch = (q: CatalogQuery, signal?: AbortSignal) => {
     if (!roleF) return source.search(q, signal)
     if (source.id === 'gamebanana')
-      return searchByRoles({ ...q, roles: roleF }, (done, total) => setChecking(total ? { done, total } : null)).then((r) => {
-        setChecking(null)
-        setUnresolved(r.unresolved)
+      return searchByRoles({ ...q, roles: roleF }).then((r) => {
+        setUnresolved(r.complete ? r.unresolved : 0)
         return r
       })
     return source.search({ ...q, roles: roleF }, signal)
@@ -128,7 +142,7 @@ export default function Browse() {
       .catch((e) => e.name !== 'AbortError' && setError(e.message))
       .finally(() => setLoading(false))
     return () => ac.abort()
-  }, [source, dq, cat, sort, roleF]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [source, dq, cat, sort, roleF, liveTick]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadMore = () => {
     if (loading || !hasMore) return

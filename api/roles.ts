@@ -22,7 +22,7 @@ export default async function handler(req: Request): Promise<Response> {
     const head = await fetch(`https://gamebanana.com/dl/${zip._idRow}`, { method: 'HEAD', redirect: 'follow', headers: { 'User-Agent': UA } })
     const size = Number(head.headers.get('content-length')) || zip._nFilesize
     const pr = await rolesOfZip(fetch, head.url, size, UA)
-    return json({ i: Number(mod), m: d._tsDateModified, f: zip._idRow, z: size, ln: pr.lines, r: pr.roles, c: pr.chars })
+    return json({ i: Number(mod), m: d._tsDateModified, f: zip._idRow, z: size, ln: pr.lines, r: pr.roles, c: pr.chars, u: pr.unimportable })
   } catch (e) {
     return json({ i: Number(mod), error: String((e as Error).message ?? e).slice(0, 120) }, 502, 'no-store')
   }

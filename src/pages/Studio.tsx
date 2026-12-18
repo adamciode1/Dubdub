@@ -414,9 +414,11 @@ function StudioInner() {
               {recording ? <Square size={18} fill="currentColor" /> : <Mic size={18} />}
               {recording ? (engine.phase === 'preroll' ? 'Get ready…' : 'Stop') : activeTake ? 'Retake' : 'Record'}
             </Button>
-            <Button size="sm" onClick={playTake} disabled={recording || !activeTake} title="Play your take in context (P)">
-              {engine.playing && !recording ? <Square size={15} /> : <Play size={15} />} Take
-            </Button>
+            {!simple && (
+              <Button size="sm" onClick={playTake} disabled={recording || !activeTake} title="Play your take in context (P)">
+                {engine.playing && !recording ? <Square size={15} /> : <Play size={15} />} Take
+              </Button>
+            )}
             <Button size="sm" variant="ghost" onClick={() => nextLine(1)} disabled={recording} title="Next line (→)">
               <ChevronRight size={18} />
             </Button>

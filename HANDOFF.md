@@ -17,6 +17,11 @@ State at handoff: everything below is committed on `main` and deployed to https:
 | Take clean-up: scene-bleed removal (pre-roll-calibrated echo canceller), floor-relative speech detection + trim, soft gate | `src/lib/bleed.ts`, `src/lib/dsp.ts`, `engine.record`, `takes.makeTake` | Done 2026-12-17, synthetic tests only (§7) |
 | Dialogue baked into a pack's backing track is cancelled (polarity-inverted original line at fitted lag/gain) | `src/lib/backingVoice.ts`, `scheduleMix` | Done 2026-12-17 |
 | Party: one owner per line, take edits synced, "I'm finished" → auto premiere → downloads in the room | `src/lib/party.ts`, `src/pages/Party.tsx`, `src/components/ExportPanel.tsx` | Done 2026-12-17 |
+| **Voice priority**: every take levelled at mix time against the music under it (≥ +14 dB over the ducked background, never below the original actor), extra music dip when needed, zero-latency dialogue chain | `src/lib/voiceLevel.ts`, `scheduleMix` | Branch `claude/voice-roles-mix`, untested by humans |
+| **Simple studio (default)**: Record → take plays back → Keep & next / Retake; pro panels behind a "Pro tools" switch | `src/pages/Studio.tsx` | Branch |
+| **Auto-align on by default**, robust to plosives (log-energy envelope correlation, confidence ≥ 0.3) | `src/lib/audio.ts` `bestLag`, `src/lib/takes.ts` | Branch |
+| **Character voices**: pitch + formant (vocal-tract size) shifted independently, rough, tremble, breath; 14 presets; per character; travels with takes in rooms | `src/lib/voiceChanger.ts`, `VoicePanel.tsx` | Branch |
+| **Roles filter** (1, 2, 3, 4, more than 4) in the pack browser, exact: prebuilt index of every GameBanana dub pack + live `/api/roles` for newer/failed packs; daily GitHub Action refresh | `scripts/build-roles-index.ts`, `data/roles-index.json` (full) → `public/roles-index.json` (compact client copy), `src/lib/{zipRange,packRoles}.ts`, `src/lib/sources/roles.ts`, `api/roles.ts`, `.github/workflows/roles-index.yml` | Branch |
 
 ## 2. Architecture in one screen
 
@@ -49,7 +54,12 @@ Vercel Edge (api/): gb.ts (API relay), resolve.ts (redirect resolver), catalog.t
 10. **Record pass = two renders of one mix.** `engine.record` plays `opts` live and renders the *same* `opts` (+ beeps) offline as the bleed reference. Anything that changes what the speakers play must go through `MixOptions`, or the reference stops matching and bleed removal degrades. The actor must be silent during the pre-roll (it is the calibration window); `calibEnd` = line start − 0.3 s.
 11. **Party edits travel with takes.** A take message carries the owner's `LineEdit` subset (`SHARED_EDIT` in `party.ts`); later edits to owned lines are debounced and sent as `edit` messages. Receivers never overwrite lines they own. Line ownership is `lineOwners()`: the player holding the *first* claimed character of the line. Don't go back to "any character matches", because then two players record the same line and the last take wins.
 12. **Choke.** `planClips` cuts a take's tail where the same character's next clip starts (unless the pack's own lines overlap there). The timeline reads `ClipPlan.choked` to draw the cut, so keep the two in sync.
-13. **Party routing.** Use `openPack(id, line, false)` inside party flows so you don't navigate away. The premiere overlay is mounted globally in `App.tsx`.
+14. **The take chain must add zero latency.** No `DynamicsCompressor` (Chrome: fixed ~6–7 ms lookahead) and no `WaveShaper.oversample` ≠ 'none' (adds ~192 samples) anywhere a single source passes through. `voice-priority.mjs` checks 0 ms, so does `/tmp`-style IR testing: send a click through a node chain and find the output peak.
+15. **Master limiter delay is compensated.** `limiterDelay(sr)` (measured once per rate) is removed from `renderMix` output, added to the video delay in `engine.play`, and added to record compensation. Change `masterChain` → re-check `audio-suite` record + export.
+16. **Voice priority lives in `scheduleMix`** (`planVoiceLevels`), so preview = export. `LineEdit.gainDb` is the user's offset on top. Projects created before voice priority are migrated in `openPack` (old auto gains reset to 0, `voiceLevel: 'auto'`).
+17. **`LineEdit.voice` is what the mixer uses.** `project.characterVoices` is only the default copied onto a character's lines (`setCharacterVoice`) and onto new takes. `voice` is in `SHARED_EDIT`, so rooms hear each player's voices. Voice rendering happens before levelling.
+18. **Role count = what the Studio shows**: distinct `characters` of the importer's parsed lines (+1 "Other" if some lines have none). `packRoles.ts` reuses `normalizeEntries/parsePack`; never fork that logic. Index rows with `e` set (scan failed) are resolved live by `refreshLive()`. Rows with `u` set are files the importer itself can't open (`rar`, `7z`, `lzma` = ZIP compression method 14, `unavailable` = the CDN sent HTML, `not-zip`): `ln: 0`, never retried, never shown in a role bucket. The importer gives a specific error for each (`sniffArchive` in `packRoles.ts`).
+19. **Party routing.** Use `openPack(id, line, false)` inside party flows so you don't navigate away. The premiere overlay is mounted globally in `App.tsx`.
 
 ## 4. Infra and config
 
@@ -68,6 +78,13 @@ Vercel Edge (api/): gb.ts (API relay), resolve.ts (redirect resolver), catalog.t
 | `ios-browse.mjs` (prod, iPhone UA) | Both sources load, thumbnails show, import starts |
 | `cleanup-suite.mjs` (offline, 2026-12-17) | 31/31: bleed −24…−26 dB after the line and +15…20 dB voice/bleed in the line on 3 simulated speaker paths (140/310/90 ms, nonlinear), delay found ±0 ms, headphones untouched; VAD; gate; Maker detection 6/6 lines, ±80 ms edges, 2 voices by pitch; backing-voice cancel −70 dB (preview and 48 kHz export); choke; quiet window −23 dB; party ownership |
 | `flow-offline.mjs` (offline, 2026-12-17) | 10/10: synthetic pack import, record via the Studio button, timeline, WAV export, one-player "I'm finished" → auto premiere → voting → download panel |
+
+| `voice-priority.mjs` (branch, 4 packs) | All pass: lines under +10 dB over music 9/26, 18/21, 15/21 → 0/0/0; median +18…29 dB; user −6 dB offset → −5.6…6.1 dB; 0 ms added delay; no clipping |
+| `dub-quality.mjs` (branch, 4 packs, 94 simulated casual takes) | Reference-style vs DubDub defaults: sync median 270 → 0 ms, lines > 100 ms off 98 % → 1 %, lines < +10 dB over music 34 % → 0 % |
+| `voice-changer.mjs` (branch) | 13 presets: timing ±0 ms, pitch error ≤ 0.15 st, formant direction correct, level ±0 dB, 23–29× real time; applied in the mix at +4.2 st (want +5, real speech) |
+| `studio-ui.mjs` (branch) | 34/34 incl. Simple flow, voices, Pro tools |
+| `audio-suite.mjs` (branch, 6 packs, voice priority off) | 204/204 after fixing two test assumptions (duck default, keyframe position) |
+| `cleanup-suite` 31/31, `flow-offline` 10/10 (branch) | pass |
 
 Not re-run on 2026-12-17 (the sandbox couldn't reach GameBanana or the PeerJS broker): `audio-suite`, `studio-ui`, `multiplayer`, `pack-maker`. `audio-suite` was adapted (record checks pass `quietOthers:false, removeBleed:false`, round-trips pass `cleanUp:false`, the duck check zeroes the new default first). **Run them first next session.**
 

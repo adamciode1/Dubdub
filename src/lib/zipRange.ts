@@ -93,6 +93,13 @@ export async function listZip(f: Fetcher, url: string, size: number, ua = 'DubDu
   return out
 }
 
+export class UnsupportedZip extends Error {}
+function decode(e: ZipEntry, raw: Uint8Array) {
+  if (e.method === 0) return raw.slice()
+  if (e.method === 8) return inflateSync(raw)
+  throw new UnsupportedZip(e.method === 14 ? 'lzma' : `method-${e.method}`)
+}
+
 /** Fetch and decompress several small entries with one multi-range request. */
 export async function readEntries(f: Fetcher, url: string, entries: ZipEntry[], ua = 'DubDub-indexer/1.0'): Promise<Map<string, Uint8Array>> {
   const out = new Map<string, Uint8Array>()
@@ -133,7 +140,7 @@ export async function readEntries(f: Fetcher, url: string, entries: ZipEntry[], 
       const dataStart = 30 + u16(b, 26) + u16(b, 28)
       const raw = b.subarray(dataStart, dataStart + e.compSize)
       if (raw.length < e.compSize) continue
-      out.set(e.name, e.method === 0 ? raw.slice() : inflateSync(raw))
+      out.set(e.name, decode(e, raw))
     }
   }
   // keep each request's Range header reasonably short
@@ -153,7 +160,7 @@ export async function readEntries(f: Fetcher, url: string, entries: ZipEntry[], 
       if (u32(b, 0) !== 0x04034b50) continue
       const ds = 30 + u16(b, 26) + u16(b, 28)
       const raw = b.subarray(ds, ds + e.compSize)
-      out.set(e.name, e.method === 0 ? raw.slice() : inflateSync(raw))
+      out.set(e.name, decode(e, raw))
     }
   return out
 }
