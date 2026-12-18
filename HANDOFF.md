@@ -86,7 +86,10 @@ Vercel Edge (api/): gb.ts (API relay), resolve.ts (redirect resolver), catalog.t
 | `voice-changer.mjs` (branch) | 13 presets: timing ±0 ms, pitch error ≤ 0.15 st, formant direction correct, level ±0 dB, 23–29× real time; applied in the mix at +4.2 st (want +5, real speech) |
 | `studio-ui.mjs` (branch) | 34/34 incl. Simple flow, voices, Pro tools |
 | `audio-suite.mjs` (branch, 6 packs, voice priority off) | 204/204 after fixing two test assumptions (duck default, keyframe position) |
-| `cleanup-suite` 31/31, `flow-offline` 10/10 (branch) | pass |
+| `cleanup-suite` 31/31, `flow-offline` 10/10, `studio-ui` 34/34 (branch, 2026-12-18) | pass (flow-offline now turns auto-align off: the fake mic is a periodic beep and alignment moved the take) |
+| `roles-filter.mjs` (branch, 2026-12-18) | All pass: 8,964 packs listed by GameBanana (4-sort union) = 8,861 dub packs, every one in exactly one bucket (1: 1,157, 2: 2,218, 3: 1,567, 4: 1,009, >4: 2,910), 0 missed, 0 wrong, 0 duplicates; 96 not dub packs, 6 unimportable, 1 unresolved (a RAR uploaded after the last index run); UI chips + badges; curated list (655 picks) 0 missed / 0 wrong |
+| `archive-import.mjs` (branch) | 6/6: RAR, 7z, LZMA zip, RAR named .zip, first-entry regression, ZIP control; line + role counts equal the index |
+| `tests/audit/roles-exactness.ts` (SAMPLE=12) | 39/39 packs: full download + importer parse = index |
 
 Not re-run on 2026-12-17 (the sandbox couldn't reach GameBanana or the PeerJS broker): `audio-suite`, `studio-ui`, `multiplayer`, `pack-maker`. `audio-suite` was adapted (record checks pass `quietOthers:false, removeBleed:false`, round-trips pass `cleanUp:false`, the duck check zeroes the new default first). **Run them first next session.**
 
@@ -112,6 +115,8 @@ Screenshots go to `test-output/` (gitignored). Behind an HTTPS proxy, the script
 
 0. **Bleed removal is only proven on simulated rooms.** Verify on a real laptop on speakers and a phone: record a line with a loud scene, solo the take, and check the scene is gone and the voice isn't watery. Knobs are in `bleed.ts`: `L` (filter length), `mu`, residual over-subtraction `2` and floor `gMin`. It runs on the main thread (~0.5 s per 7.5 s of capture on desktop), so it may stutter on phones; move it to a Worker if it does. New projects duck the backing 6 dB under takes (was 0).
 1. **Never tested with a real microphone or real headphones.** All tests use Chrome's fake mic or a graph loopback. Bluetooth output latency is often under-reported by browsers (expect +150–250 ms of manual compensation).
+2a. **RAR/7z import holds the archive twice in memory** (bytes + 7-Zip's MEMFS), plus the unpacked files. A 1 GB "FULL movie" pack will likely crash a phone tab. Fix with WORKERFS in a Worker (7-Zip reads the Blob directly).
+2b. **Not dub packs (96)** are real but in other formats: nested .zip inside the .zip, `pack.json`/`project.json` packs from other apps, raw recordings. Supporting nested zips is cheap; the JSON formats would need their own parser.
 2. **Real Safari, iOS and Android haven't been tested**, only Chrome with an iPhone user agent. Big packs (about 90 MB) are held fully in memory during import, so iOS Safari may reload the tab.
 3. Multiplayer has no TURN server (see §4). The host is a single point of failure: if the host leaves, the room ends.
 4. The JS bundle is 526 KB (166 KB gzip), with no code splitting.

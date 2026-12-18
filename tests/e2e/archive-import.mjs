@@ -9,6 +9,7 @@ const CASES = [
   [687745, '7z', 16, 1],
   [712977, 'ZIP with LZMA (method 14)', 63, 7],
   [701580, 'RAR named .zip', 8, 3],
+  [675293, 'RAR whose first entry is a line file (regression: the indexer once dropped it)', 46, 1],
   [704882, 'normal ZIP (control)', null, null],
 ]
 const b = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: [...PROXY_ARGS, '--no-sandbox'] })
