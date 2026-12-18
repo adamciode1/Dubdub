@@ -49,6 +49,9 @@ const packId = await page.evaluate(async () => {
       { name: '02_beta', caption: 'Second line', start: 4.8, characters: ['Beta'], audio: { ext: 'wav', data: await wav(tone(1.0, 330)) } },
     ],
   })
+  // Chrome's fake mic is a periodic beep: auto-align would 'line it up' with the synthetic tone and move
+  // the take. Alignment has its own tests (dub-quality, voice-priority); here we check raw placement.
+  useStore.getState().setSettings({ autoAlign: false })
   const pack = await useStore.getState().importZip(new File([zip], 'synth.zip'))
   if (!pack) throw new Error(JSON.stringify(useStore.getState().imports.at(-1)))
   await useStore.getState().openPack(pack.id)

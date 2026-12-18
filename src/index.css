@@ -1,4 +1,10 @@
 @import 'tailwindcss';
+/* the roles index holds ~9,000 pack names: don't scan it for class names (bloats the CSS, and every index
+   save would hot-reload the dev server) */
+@source not '../public/roles-index.json';
+@source not '../data';
+@source not '../tests';
+@source not '../scripts';
 
 @theme {
   --font-sans: 'Bricolage Grotesque', ui-sans-serif, system-ui, sans-serif;

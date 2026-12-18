@@ -17,6 +17,7 @@ const CAT = 44064
 const OUT = process.env.OUT || 'data/roles-index.json' // full index (incremental state, audits)
 const CLIENT_OUT = process.env.CLIENT_OUT || 'public/roles-index.json' // compact copy the browser loads
 const IMG_BASE = 'https://images.gamebanana.com/img/ss/mods/'
+const RESCAN = new Set(process.env.RESCAN_IDS ? readFileSync(process.env.RESCAN_IDS, 'utf8').split(/\s+/).filter(Boolean).map(Number) : [])
 const SAVE_EVERY = Number(process.env.SAVE_EVERY ?? 500)
 const CLIENT_COLS = ['i', 'n', 's', 'a', 'm', 'v', 'x', 't', 'au', 'f', 'z', 'ln', 'r', 'd', 'l', 'e', 'u'] as const
 const UA = 'DubDub-indexer/1.0 (+https://github.com/adamciode1/Dubdub)'
@@ -42,6 +43,7 @@ export interface IndexItem {
   d?: number // downloads
   l?: number // likes
   e?: string // error (scan failed, will be retried)
+  k?: 1 // read by downloading the whole archive (RAR / 7z / LZMA zip)
   u?: string // can't be imported (rar, lzma, unavailable...): ln = 0, never retried
 }
 
@@ -165,7 +167,10 @@ async function scan(r: Rec): Promise<IndexItem> {
     let pr = /\.zip$/i.test(zip._sFile) ? await withTimeout(rolesOfZip(tfetch, head.url, size, UA), timeout) : null
     // RAR/7z, or a .zip that is really RAR/7z/LZMA: download it whole and read it with 7-Zip
     if (!pr || (pr.unimportable && pr.unimportable !== 'unavailable' && pr.unimportable !== 'not-zip'))
+    {
       pr = await withTimeout(rolesOfArchiveUrl(dlFetch, head.url, UA), Number(process.env.ARCHIVE_TIMEOUT || 1_800_000))
+      base.k = 1
+    }
     return { ...base, ln: pr.lines, r: pr.roles, c: pr.chars, ...(pr.unimportable ? { u: pr.unimportable } : {}) }
   } catch (e) {
     return { ...base, e: String((e as Error).message ?? e).slice(0, 120) }
@@ -182,6 +187,7 @@ async function main() {
     const p = prev.get(r._idRow)
     if (p?.e && process.env.RETRY_ERRORS === '0') return false
     // rows from before RAR/7z support: no archive recorded, or marked as an archive we now can read
+    if (RESCAN.has(r._idRow)) return true
     const legacy = p && p.ln === 0 && ((!p.f && !p.u) || p.u === 'rar' || p.u === '7z' || p.u === 'lzma')
     return !p || p.e || legacy || p.m !== r._tsDateModified || p.r === undefined
   })
@@ -203,7 +209,10 @@ async function main() {
         const r = todo[next++]
         const it = await scan(r)
         // keep previous good data for transient failures
-        done.set(r._idRow, it.e && prev.get(r._idRow) && !prev.get(r._idRow)!.e ? { ...prev.get(r._idRow)!, m: -1 } : it)
+        const p = prev.get(r._idRow)
+        // a transient failure keeps the previous good result (m: -1 forces a retry next run), but only a real
+        // dub-pack result: an old "not a dub pack" row may just predate RAR/7z support
+        done.set(r._idRow, it.e && p && !p.e && (p.ln ?? 0) > 0 ? { ...p, m: -1 } : it)
         if (++n % 25 === 0) {
           process.stderr.write(`\rscanned ${n}/${todo.length}`)
           if (n % SAVE_EVERY === 0) save()
@@ -217,4 +226,11 @@ async function main() {
   console.error(`\nwrote ${OUT}: ${items.length} packs, ${items.filter((x) => (x.ln ?? 0) > 0).length} dub packs, ${errs.length} errors`)
   if (errs.length) console.error(errs.slice(0, 10).map((x) => `${x.i}: ${x.e}`).join('\n'))
 }
-main()
+// exit explicitly: a scan that hit its timeout may still hold an open download
+main().then(
+  () => process.exit(0),
+  (e) => {
+    console.error(e)
+    process.exit(1)
+  },
+)

@@ -17,11 +17,15 @@ export default async function handler(req: Request): Promise<Response> {
   try {
     const r = await fetch(`https://gamebanana.com/apiv11/Mod/${mod}?_csvProperties=_aFiles,_tsDateModified`, { headers: { 'User-Agent': UA } })
     const d = JSON.parse(await r.text()) as { _aFiles?: { _idRow: number; _sFile: string; _nFilesize: number }[]; _tsDateModified?: number }
-    const zip = (d._aFiles ?? []).find((f) => /\.zip$/i.test(f._sFile))
-    if (!zip) return json({ i: Number(mod), m: d._tsDateModified, ln: 0, r: 0, c: [] })
+    const files = (d._aFiles ?? []).filter((f) => /\.(zip|rar|7z)$/i.test(f._sFile))
+    const zip = files.find((f) => /\.zip$/i.test(f._sFile))
+    // RAR/7z can't be range-read and are too big to download here: the daily index job reads them
+    const later = json({ i: Number(mod), error: 'archive: resolved by the daily index' }, 200, 'public, s-maxage=3600')
+    if (!zip) return files.length ? later : json({ i: Number(mod), m: d._tsDateModified, ln: 0, r: 0, c: [], u: 'no-archive' })
     const head = await fetch(`https://gamebanana.com/dl/${zip._idRow}`, { method: 'HEAD', redirect: 'follow', headers: { 'User-Agent': UA } })
     const size = Number(head.headers.get('content-length')) || zip._nFilesize
     const pr = await rolesOfZip(fetch, head.url, size, UA)
+    if (pr.unimportable === 'rar' || pr.unimportable === '7z' || pr.unimportable === 'lzma') return later
     return json({ i: Number(mod), m: d._tsDateModified, f: zip._idRow, z: size, ln: pr.lines, r: pr.roles, c: pr.chars, u: pr.unimportable })
   } catch (e) {
     return json({ i: Number(mod), error: String((e as Error).message ?? e).slice(0, 120) }, 502, 'no-store')
