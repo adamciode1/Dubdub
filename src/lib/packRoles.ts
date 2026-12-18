@@ -28,7 +28,7 @@ export function sniffArchive(head: Uint8Array): string | null {
   return 'not-zip'
 }
 
-const isLineMeta = (n: string) => /\.(ini|txt)$/i.test(n)
+export const isLineMeta = (n: string) => /\.(ini|txt)$/i.test(n)
 
 export async function rolesOfZip(f: Fetcher, url: string, size: number, ua?: string): Promise<PackRoles> {
   const none = (why: string): PackRoles => ({ lines: 0, roles: 0, chars: [], unimportable: why })
@@ -51,8 +51,13 @@ export async function rolesOfZip(f: Fetcher, url: string, size: number, ua?: str
     if (e instanceof UnsupportedZip) return none(e.message)
     throw e
   }
+  return rolesOfListing(files.map((e) => e.name), data)
+}
+
+/** Role count from an archive listing plus the text files' contents (other files are placeholders). */
+export function rolesOfListing(names: string[], texts: Map<string, Uint8Array>): PackRoles {
   const entries: Record<string, Uint8Array> = {}
-  for (const e of files) entries[e.name] = data.get(e.name) ?? new Uint8Array(0)
+  for (const n of names) entries[n] = texts.get(n) ?? new Uint8Array(0)
   const parsed = parsePack(normalizeEntries(entries), 'x')
   return summarize(parsed.lines.map((l) => l.characters))
 }

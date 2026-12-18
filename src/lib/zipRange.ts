@@ -144,15 +144,25 @@ export async function readEntries(f: Fetcher, url: string, entries: ZipEntry[], 
     }
   }
   // keep each request's Range header reasonably short
-  for (let i = 0; i < entries.length; i += 60) {
-    const group = entries.slice(i, i + 60)
-    try {
-      await fetchGroup(group)
-    } catch {
-      await new Promise((res) => setTimeout(res, 800))
-      await fetchGroup(group)
-    }
-  }
+  // and run up to 4 groups at once: on a cold CDN file each multi-range takes 40-120 s, and full-movie
+  // packs have 1,000+ line files (20+ groups)
+  const groups: ZipEntry[][] = []
+  for (let i = 0; i < entries.length; i += 60) groups.push(entries.slice(i, i + 60))
+  let gi = 0
+  await Promise.all(
+    Array.from({ length: Math.min(4, groups.length) }, async () => {
+      while (gi < groups.length) {
+        const group = groups[gi++]
+        try {
+          await fetchGroup(group)
+        } catch (e) {
+          if (e instanceof UnsupportedZip) throw e
+          await new Promise((res) => setTimeout(res, 800))
+          await fetchGroup(group)
+        }
+      }
+    }),
+  )
   // anything the multi-range missed: fetch one by one
   for (const e of entries)
     if (!out.has(e.name)) {

@@ -1,7 +1,6 @@
-import { unzip } from 'fflate'
 import { putFile, putPack, getPack } from './db'
 import { normalizeEntries, parsePack } from './packFormat'
-import { sniffArchive } from './packRoles'
+import { unpackArchive } from './archive'
 import { decodeBlob } from './audio'
 import { canPlayNatively, transcodeVideo } from './media'
 import type { Pack, PackLine, PackSource } from './types'
@@ -63,9 +62,6 @@ export async function fetchPackZip(url: string, onProgress: (loaded: number, tot
   return downloadWithProgress(`/api/proxy?url=${encodeURIComponent(url)}`, onProgress)
 }
 
-function unzipAsync(data: Uint8Array) {
-  return new Promise<Record<string, Uint8Array>>((res, rej) => unzip(data, (err, out) => (err ? rej(err) : res(out))))
-}
 
 function videoMeta(blob: Blob): Promise<{ duration: number; width: number; height: number }> {
   return new Promise((res) => {
@@ -105,19 +101,7 @@ export async function importPackZip(
   }
 
   report({ phase: 'unzip', progress: 0, message: 'Unpacking…' })
-  const kind = sniffArchive(zip)
-  if (kind === 'rar' || kind === '7z')
-    throw new Error(`This pack is a ${kind === 'rar' ? 'RAR' : '7-Zip'} archive, not a ZIP, and browsers can't open those. Ask the pack's author for a ZIP version, or extract it on your computer, re-zip the folder and import the ZIP.`)
-  if (kind === 'unavailable') throw new Error("The pack site sent a web page instead of the file. The download may have been removed. Try another file on the pack's page.")
-  if (kind) throw new Error("This file isn't a ZIP archive.")
-  let entries: Record<string, Uint8Array>
-  try {
-    entries = await unzipAsync(zip)
-  } catch (e) {
-    if (/compression type 14/.test((e as Error).message))
-      throw new Error('This ZIP uses LZMA compression (made with 7-Zip), which browsers can\'t unpack. Extract it on your computer, re-zip it with normal (Deflate) compression and import that ZIP.')
-    throw e
-  }
+  const entries = await unpackArchive(zip)
   const files = normalizeEntries(entries)
   const parsed = parsePack(files, opts.fallbackTitle ?? 'Untitled pack')
   if (!parsed.lines.length) throw new Error('This ZIP has no dub lines. Is it a Choicer Voicer "Dub Mode" pack?')
@@ -253,5 +237,5 @@ export async function importPackZip(
 export async function importLocalZip(file: File, onProgress?: ProgressFn) {
   const data = new Uint8Array(await file.arrayBuffer())
   const hash = await sha1Hex(data)
-  return importPackZip(data, { type: 'zip', hash, fileName: file.name }, { onProgress, fallbackTitle: file.name.replace(/\.zip$/i, '') })
+  return importPackZip(data, { type: 'zip', hash, fileName: file.name }, { onProgress, fallbackTitle: file.name.replace(/\.(zip|rar|7z)$/i, '') })
 }

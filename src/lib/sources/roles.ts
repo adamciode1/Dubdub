@@ -125,19 +125,28 @@ export function refreshLive(onProgress?: (done: number, total: number) => void):
     const { builtAt } = await loadRolesIndex()
     const all = await baseTable()
     const fresh: IndexItem[] = []
-    for (let page = 1; page < 40; page++) {
-      const d = await gbJson<{ _aRecords: GbRec[] }>(
-        `https://gamebanana.com/apiv11/Mod/Index?_nPerpage=50&_nPage=${page}&_aFilters%5BGeneric_Category%5D=${DUB_ROOT_CATEGORY}&_sSort=Generic_Newest`,
-      ).catch(() => ({ _aRecords: [] as GbRec[] }))
-      for (const r of d._aRecords) {
-        const known = all.get(r._idRow)
-        if (!known || known.m !== r._tsDateModified) fresh.push(fromRec(r))
+    // GameBanana's pagination drops a few packs under any single sort, so walk two sorts: newest added and
+    // latest modified, each back to a day before the index was built.
+    const seen = new Set<number>()
+    for (const [sort, key] of [['Generic_Newest', '_tsDateAdded'], ['Generic_LatestModified', '_tsDateModified']] as const) {
+      for (let page = 1; page < 40; page++) {
+        const d = await gbJson<{ _aRecords: GbRec[] }>(
+          `https://gamebanana.com/apiv11/Mod/Index?_nPerpage=50&_nPage=${page}&_aFilters%5BGeneric_Category%5D=${DUB_ROOT_CATEGORY}&_sSort=${sort}`,
+        ).catch(() => ({ _aRecords: [] as GbRec[] }))
+        for (const r of d._aRecords) {
+          if (seen.has(r._idRow)) continue
+          seen.add(r._idRow)
+          const known = all.get(r._idRow)
+          if (!known || known.m !== r._tsDateModified) fresh.push(fromRec(r))
+        }
+        const oldest = d._aRecords[d._aRecords.length - 1]?.[key] ?? 0
+        if (d._aRecords.length < 50 || oldest < builtAt - 86400) break
       }
-      const oldest = d._aRecords[d._aRecords.length - 1]?._tsDateAdded ?? 0
-      if (d._aRecords.length < 50 || oldest < builtAt - 86400) break
     }
-    const retry = [...all.values()].filter((x) => x.e || x.r === undefined)
-    const todo = [...fresh, ...retry.filter((x) => !fresh.some((f) => f.i === x.i))]
+    // Only new/changed packs are resolved live. Old rows whose scan failed are left to the daily index
+    // job: they are almost all huge files that take minutes to range-read, which would cost every
+    // visitor (and the edge function) far more than it is worth.
+    const todo = fresh
     let done = 0
     onProgress?.(0, todo.length)
     await pool(todo, 6, async (base) => {

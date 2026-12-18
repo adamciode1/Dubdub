@@ -112,7 +112,9 @@ export const gamebanana: PackSourceAdapter = {
       html: d._sText,
       images: (d._aPreviewMedia?._aImages ?? []).map((i) => img(i, 0)!).filter(Boolean),
       files: (d._aFiles ?? [])
-        .filter((f) => /\.zip$/i.test(f._sFile))
+        .filter((f) => /\.(zip|rar|7z)$/i.test(f._sFile))
+        // ZIPs first: they unpack without loading 7-Zip
+        .sort((a, b) => Number(!/\.zip$/i.test(a._sFile)) - Number(!/\.zip$/i.test(b._sFile)))
         .map((f) => ({
           id: String(f._idRow),
           name: f._sFile,

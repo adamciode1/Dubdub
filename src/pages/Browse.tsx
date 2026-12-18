@@ -87,12 +87,16 @@ export default function Browse() {
   }, [roleF])
   // one search function for both modes: role filter -> role table, otherwise the live source
   const runSearch = (q: CatalogQuery, signal?: AbortSignal) => {
-    if (!roleF) return source.search(q, signal)
+    if (!roleF) {
+      setUnresolved(0)
+      return source.search(q, signal)
+    }
     if (source.id === 'gamebanana')
       return searchByRoles({ ...q, roles: roleF }).then((r) => {
         setUnresolved(r.complete ? r.unresolved : 0)
         return r
       })
+    setUnresolved(0)
     return source.search({ ...q, roles: roleF }, signal)
   }
   const [sort, setSort] = useState(source.sorts[0].id)

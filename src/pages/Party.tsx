@@ -259,7 +259,7 @@ export default function Party() {
                     <input
                       ref={zipRef}
                       type="file"
-                      accept=".zip"
+                      accept=".zip,.rar,.7z"
                       hidden
                       onChange={async (e) => {
                         const f = e.target.files?.[0]

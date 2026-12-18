@@ -107,7 +107,7 @@ export default function Library() {
           <input
             ref={fileRef}
             type="file"
-            accept=".zip,application/zip"
+            accept=".zip,.rar,.7z,application/zip"
             multiple
             hidden
             onChange={(e) => {
